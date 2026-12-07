@@ -108,7 +108,7 @@ target_link_libraries(vmp_engine
 
 set_target_properties(vmp_engine PROPERTIES OUTPUT_NAME "VMP")
 
-if(NOT WIN32)
+if(NOT WIN32 AND NOT APPLE)
     add_custom_target(vmp_desktop ALL
         COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE_NAME:vmp_engine> ${CMAKE_CURRENT_BINARY_DIR}/vmp
         COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE_NAME:vmp_engine> ${CMAKE_CURRENT_BINARY_DIR}/vmp_engine
