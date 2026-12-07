@@ -6,8 +6,8 @@ The following versions of VMP are currently supported with security, stability, 
 
 | Version       | Supported          |
 | ------------- | ------------------ |
-| >= 0.0.2-beta | :white_check_mark: |
-| < 0.0.2-beta  | :x:                |
+| >= 0.0.5-beta | :white_check_mark: |
+| < 0.0.5-beta  | :x:                |
 
 
 
@@ -27,8 +27,8 @@ You can report vulnerabilities through:
 - Direct private contact email (`hamzabellouchcontact@gmail.com`) for sensitive vulnerabilities or critical security concerns
 
 When reporting, please include:
-- Linux distribution, desktop environment, and kernel version (`uname -r`)
-- GPU model and installed graphics driver version (e.g., Mesa VA-API, NVIDIA proprietary driver)
+- Operating System (Linux distribution & kernel version or Windows 10/11 build)
+- GPU model and installed graphics driver version (e.g., Mesa VA-API, Direct3D11, NVIDIA driver)
 - VMP application version (`vmp_engine --version` or `vmp_cli --version`)
 - Sample video stream specs, container format, or a minimal reproducible sample file
 - Reproduction steps, terminal output, GDB backtrace, or AddressSanitizer logs if available

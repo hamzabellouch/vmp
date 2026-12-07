@@ -5,7 +5,7 @@ Last Updated: September 8, 2026
 
 ### 1. Executive Summary & Overview:
 
-VMP (Video Max Player) is an ultra-native, high-performance video player and benchmarking suite for Linux OS, engineered in C++20 for high-bitrate video playback (up to 4K / 8K / 16K) with hardware acceleration and microsecond-accurate audio synchronization.
+VMP (Video Max Player) is an ultra-native, high-performance video player and benchmarking suite for Linux OS, engineered in C++23 for high-bitrate video playback (up to 4K / 8K / 16K) with hardware acceleration and microsecond-accurate audio synchronization.
 
 #### Core Privacy Commitment:
 VMP operates **100% offline and on-device**. We do not collect, store, transmit, track, share, or sell any personal data, media files, playback logs, device identifiers, or system telemetry to external analytics servers or third parties.
@@ -94,7 +94,7 @@ Email: hamzabellouchcontact@gmail.com
 
 ### ١. الملخص التنفيذي والنظرة العامة:
 
-مشغل VMP (Video Max Player) هو مشغل فيديو وأداة قياس أداء فائقة السرعة مخصصة لأنظمة Linux، ومبنية بلغة C++20 لتشغيل مقاطع الفيديو ذات معدلات البت العالية (حتى 4K / 8K / 16K) مع تسريع عتادي وتزامن صوتي فائق الدقة.
+مشغل VMP (Video Max Player) هو مشغل فيديو وأداة قياس أداء فائقة السرعة مخصصة لأنظمة Linux، ومبنية بلغة C++23 لتشغيل مقاطع الفيديو ذات معدلات البت العالية (حتى 4K / 8K / 16K) مع تسريع عتادي وتزامن صوتي فائق الدقة.
 
 #### الالتزام الأساسي بالخصوصية:
 يعمل VMP **بنسبة ١٠٠٪ دون اتصال بالإنترنت ومحلياً على جهازك**. نحن لا نجمع أو نخزن أو ننقل أو نتتبع أو نشارك أو نبيع أي بيانات شخصية، أو ملفات وسائط، أو سجلات تشغيل، أو معرفات أجهزة، أو بيانات قياس الأداء إلى أي خوادم خارجية أو أطراف ثالثة.

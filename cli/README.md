@@ -1,8 +1,17 @@
-# VMP CLI v0.0.2-beta - Ultra-Native Video Max Player CLI
+# VMP CLI v0.0.5-beta - Ultra-Native Cross-Platform Video CLI
 
-A lightweight, high-performance standalone command-line tool for video probing, headless decoding speed benchmarks, hardware acceleration discovery, and playback resume management without requiring a graphical desktop environment.
+A lightweight, high-performance standalone command-line tool for video probing, headless decoding speed benchmarks, hardware acceleration discovery, and playback resume management across **Linux**, **Windows**, and **macOS** without requiring a graphical desktop environment.
 
 > ⚠️ **Important:** VMP CLI is strictly for video streams and containers. Image files are rejected with exit code 1.
+
+---
+
+## 🚀 Pre-compiled Binaries (Releases)
+
+Pre-built binaries are available on [GitHub Releases](https://github.com/hamzabellouch/vmp/releases):
+- **Windows (CLI Standalone):** `vmp-cli-v0.0.5-beta-Windows-x64.zip`
+- **Linux (CLI Standalone):** `vmp-cli-v0.0.5-beta-Linux-x86_64.tar.gz`
+- **macOS (CLI Standalone):** `vmp-cli-v0.0.5-beta-macOS-arm64.tar.gz`
 
 ---
 
@@ -10,7 +19,7 @@ A lightweight, high-performance standalone command-line tool for video probing, 
 
 The CLI has **zero GUI dependencies** (no OpenGL, GLFW, FreeType, or FriBidi required).
 
-### Ubuntu / Debian / Kali / Linux Mint:
+### Linux (Ubuntu / Debian / Kali / Linux Mint):
 ```bash
 sudo apt update
 sudo apt install -y build-essential cmake pkg-config \
@@ -18,29 +27,34 @@ sudo apt install -y build-essential cmake pkg-config \
                     libswresample-dev libavutil-dev libsdl2-dev libva-dev
 ```
 
-### Fedora / RHEL / CentOS:
+### Windows (MSYS2 UCRT64):
 ```bash
-sudo dnf install -y gcc-c++ cmake pkgconf \
-                    ffmpeg-free-devel SDL2-devel libva-devel
-```
-
-### Arch Linux / Manjaro:
-```bash
-sudo pacman -S --needed base-devel cmake pkgconf ffmpeg sdl2 libva
+pacman -S --needed git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+                  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf \
+                  mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-sdl2
 ```
 
 ---
 
-## 🛠️ Build Instructions (Standalone Headless)
+## 🛠️ Build Instructions
 
+### On Linux:
 ```bash
 cd cli
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ```
-
 Generated binary:
-- `build/vmp_cli`
+- `build/vmp-cli` (aliased as `build/vmp_cli`)
+
+### On Windows (MSYS2):
+```bash
+cd cli
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+Generated binary:
+- `build/vmp-cli.exe`
 
 ---
 

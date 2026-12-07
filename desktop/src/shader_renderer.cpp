@@ -1,6 +1,7 @@
 #include "shader_renderer.h"
 #include "material_icons_data.h"
 #include "seek_icons_data.h"
+#include "app_icon_data.h"
 #include "font_data.h"
 #include <vector>
 #include <fstream>
@@ -203,6 +204,8 @@ ShaderRenderer::~ShaderRenderer() {
     if (tex_icon_fullscreen_exit) glDeleteTextures(1, &tex_icon_fullscreen_exit);
     if (tex_icon_indicator) glDeleteTextures(1, &tex_icon_indicator);
     if (tex_icon_stats) glDeleteTextures(1, &tex_icon_stats);
+    if (tex_icon_arrow_back) glDeleteTextures(1, &tex_icon_arrow_back);
+    if (tex_icon_app) glDeleteTextures(1, &tex_icon_app);
     cleanup_font_engine();
     if (shader_program) glDeleteProgram(shader_program);
     if (ui_shader_program) glDeleteProgram(ui_shader_program);
@@ -270,7 +273,12 @@ void main() {
         float delta = fwidth(dist);
         float alpha = 1.0 - smoothstep(-delta, delta, dist);
         if (alpha <= 0.0) discard;
-        FragColor = vec4(uColor.rgb, uColor.a * uAlpha * alpha);
+        if (uUseTex) {
+            vec4 texColor = texture(uTex, TexCoord);
+            FragColor = vec4(uColor.rgb * texColor.rgb, texColor.a * uColor.a * uAlpha * alpha);
+        } else {
+            FragColor = vec4(uColor.rgb, uColor.a * uAlpha * alpha);
+        }
     } else if (uUseTex) {
         vec4 texColor = texture(uTex, TexCoord);
         FragColor = vec4(uColor.rgb * texColor.rgb, texColor.a * uColor.a * uAlpha);
@@ -281,6 +289,10 @@ void main() {
 )";
 
 bool ShaderRenderer::init_gl_shaders() {
+    if (!vmp_init_gl_loader()) {
+        return false;
+    }
+
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_shader_src);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_shader_src);
 
@@ -332,6 +344,8 @@ bool ShaderRenderer::init_gl_shaders() {
     tex_icon_fullscreen_exit = create_icon_tex(ICON_FULLSCREEN_EXIT_RGBA, ICON_SIZE);
     tex_icon_indicator = create_icon_tex(ICON_INDICATOR_RGBA, ICON_SIZE);
     tex_icon_stats = create_icon_tex(ICON_STATS_RGBA, ICON_SIZE);
+    tex_icon_arrow_back = create_icon_tex(ICON_ARROW_BACK_RGBA, ICON_SIZE);
+    tex_icon_app = create_icon_tex(VMP_APP_ICON_RGBA, VMP_APP_ICON_SIZE);
 
     init_font_engine();
 
@@ -862,6 +876,42 @@ void ShaderRenderer::draw_ui_icon(GLuint tex, float x, float y, float w, float h
     glDisable(GL_BLEND);
 }
 
+void ShaderRenderer::draw_ui_rounded_icon(GLuint tex, float x, float y, float w, float h, float radius, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
+    if (ui_alpha <= 0.001f || !ui_shader_program || !tex || w <= 0.0f || h <= 0.0f) return;
+    float vertices[] = {
+        x,     y,     0.0f, 0.0f,
+        x,     y + h, 0.0f, 1.0f,
+        x + w, y + h, 1.0f, 1.0f,
+
+        x,     y,     0.0f, 0.0f,
+        x + w, y + h, 1.0f, 1.0f,
+        x + w, y,     1.0f, 0.0f
+    };
+
+    glUseProgram(ui_shader_program);
+    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 1);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 1);
+    glUniform2f(glGetUniformLocation(ui_shader_program, "uRectSize"), w, h);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uRadius"), radius);
+    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uTex"), 0);
+
+    glBindVertexArray(ui_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisable(GL_BLEND);
+}
+
 bool ShaderRenderer::init_font_engine() {
     if (font_initialized) return true;
 
@@ -873,20 +923,40 @@ bool ShaderRenderer::init_font_engine() {
     ft_library = ft;
 
     FT_Face face = nullptr;
-    FT_Error err = FT_New_Memory_Face(ft, EMBEDDED_FONT_GOOGLE_SANS, EMBEDDED_FONT_SIZE, 0, &face);
-    if (err) {
-        std::cerr << "[VMP Font] Failed to load embedded Google Sans font, error: " << err << std::endl;
-    } else {
-        ft_face = face;
-        FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    // Prefer native system desktop UI font (DejaVu Sans, Liberation, Ubuntu) for authentic crisp desktop typography
+    const char* preferred_system_fonts[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+    };
+    for (const char* path : preferred_system_fonts) {
+        if (FT_New_Face(ft, path, 0, &face) == 0) {
+            ft_face = face;
+            FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+            break;
+        }
+    }
+
+    // Fallback to embedded Google Sans font if system font is not available
+    if (!ft_face) {
+        FT_Error err = FT_New_Memory_Face(ft, EMBEDDED_FONT_GOOGLE_SANS, EMBEDDED_FONT_SIZE, 0, &face);
+        if (err) {
+            std::cerr << "[VMP Font] Failed to load embedded Google Sans font, error: " << err << std::endl;
+        } else {
+            ft_face = face;
+            FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+        }
     }
 
     const char* fallback_paths[] = {
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
     };
     for (const char* path : fallback_paths) {
@@ -1004,7 +1074,7 @@ const ShaderRenderer::GlyphTexture* ShaderRenderer::get_glyph(uint32_t codepoint
     }
 
     FT_Set_Pixel_Sizes(selected_face, 0, static_cast<FT_UInt>(font_size));
-    if (FT_Load_Glyph(selected_face, glyph_idx, FT_LOAD_RENDER)) {
+    if (FT_Load_Glyph(selected_face, glyph_idx, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) {
         return nullptr;
     }
 
@@ -1065,8 +1135,8 @@ void ShaderRenderer::draw_ui_text(const std::string& text, float x, float y, flo
     auto codepoints = process_text_to_codepoints(text);
     if (codepoints.empty()) return;
 
-    float baseline_y = y + static_cast<float>(sz) * 0.78f;
-    float cur_x = x;
+    float baseline_y = std::round(y + static_cast<float>(sz) * 0.82f);
+    float cur_x = std::round(x);
 
     glUseProgram(ui_shader_program);
     glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
@@ -1088,8 +1158,8 @@ void ShaderRenderer::draw_ui_text(const std::string& text, float x, float y, flo
         const GlyphTexture* gt = get_glyph(cp, sz);
         if (gt) {
             if (gt->texture && gt->width > 0 && gt->height > 0) {
-                float gx = cur_x + static_cast<float>(gt->bearing_x);
-                float gy = baseline_y - static_cast<float>(gt->bearing_y);
+                float gx = std::round(cur_x + static_cast<float>(gt->bearing_x));
+                float gy = std::round(baseline_y - static_cast<float>(gt->bearing_y));
                 float gw = static_cast<float>(gt->width);
                 float gh = static_cast<float>(gt->height);
 
@@ -1109,7 +1179,7 @@ void ShaderRenderer::draw_ui_text(const std::string& text, float x, float y, flo
             }
             cur_x += gt->advance;
         } else {
-            cur_x += font_size * 0.5f;
+            cur_x += std::round(static_cast<float>(sz) * 0.5f);
         }
     }
 
@@ -1128,7 +1198,10 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
                                        const std::string& video_size, const std::string& video_date, 
                                        const std::string& video_resolution, const std::string& codec_name, 
                                        double fps, const std::string& hw_status, const std::string& active_subtitle,
-                                       const std::string& osd_notification) {
+                                       const std::string& osd_notification, bool show_back_btn,
+                                       bool show_playlist_btn, bool is_playlist_open,
+                                       bool show_quality_btn, const std::string& quality_label,
+                                       bool is_quality_menu_open) {
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
 
@@ -1136,7 +1209,7 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
     if (!osd_notification.empty()) {
         float note_font_sz = 14.0f;
         float note_y = is_fullscreen ? 16.0f : 36.0f;
-        float note_x = 20.0f; // 20px from the left of the window
+        float note_x = 68.0f; // Shifted right so it NEVER overlaps with the top-left back button
 
         float note_w = get_text_width(osd_notification, note_font_sz);
 
@@ -1169,185 +1242,259 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
                      1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
     }
 
-    if (ui_alpha <= 0.01f) return;
+    if (ui_alpha <= 0.005f && !show_stats) return;
 
-    float center_y = win_h - 40.0f;
-    float icon_size = 22.0f;
+    // 0.2. Render Top Navigation (Frameless Material Symbols BACK button & Info icon)
+    {
+        float back_btn_sz = 30.0f;
+        float back_btn_x = 20.0f;
+        float back_btn_y = is_fullscreen ? 16.0f : 36.0f;
 
-    // 1. Bottom Control Bar Icons (Far Left: Replay 5s, Play/Pause, Forward 5s)
-    float replay_x = 24.0f;
-    float play_x = 58.0f;
-    float forward_x = 92.0f;
-    float icon_y = center_y - (icon_size / 2.0f);
+        if (show_back_btn) {
+            bool back_hover = (mouse_x >= back_btn_x - 6.0f && mouse_x <= back_btn_x + back_btn_sz + 6.0f &&
+                              mouse_y >= back_btn_y - 6.0f && mouse_y <= back_btn_y + back_btn_sz + 6.0f);
 
-    draw_ui_icon(tex_icon_replay5, replay_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-    GLuint play_pause_tex = is_paused ? tex_icon_play : tex_icon_pause;
-    draw_ui_icon(play_pause_tex, play_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-    draw_ui_icon(tex_icon_forward5, forward_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+            float back_alpha = back_hover ? 1.0f : ui_alpha;
+            if (back_alpha > 0.005f) {
+                if (back_hover) {
+                    draw_ui_icon(tex_icon_arrow_back, back_btn_x, back_btn_y, back_btn_sz, back_btn_sz, 0.0f, 0.85f, 1.0f, 1.0f, back_alpha, win_w, win_h);
+                } else {
+                    draw_ui_icon(tex_icon_arrow_back, back_btn_x, back_btn_y, back_btn_sz, back_btn_sz, 1.0f, 1.0f, 1.0f, 0.90f, back_alpha, win_w, win_h);
+                }
+            }
+        }
 
-    // 2. Time Display Badge (Next to Forward button)
+        // Statistics / Info Icon (Top Right)
+        float top_icon_sz = 24.0f;
+        float stats_x = win_w - top_icon_sz - 20.0f;
+        float stats_y = back_btn_y + (back_btn_sz - top_icon_sz) / 2.0f;
+        bool stats_hover = (mouse_x >= stats_x - 6.0f && mouse_x <= stats_x + top_icon_sz + 6.0f &&
+                            mouse_y >= stats_y - 6.0f && mouse_y <= stats_y + top_icon_sz + 6.0f);
+
+        float stats_cur_alpha = (show_stats || stats_hover) ? 1.0f : ui_alpha;
+        if (stats_cur_alpha > 0.005f) {
+            if (show_stats || stats_hover) {
+                draw_ui_icon(tex_icon_stats, stats_x, stats_y, top_icon_sz, top_icon_sz, 0.0f, 0.85f, 1.0f, 1.0f, stats_cur_alpha, win_w, win_h);
+            } else {
+                draw_ui_icon(tex_icon_stats, stats_x, stats_y, top_icon_sz, top_icon_sz, 1.0f, 1.0f, 1.0f, 0.85f, stats_cur_alpha, win_w, win_h);
+            }
+        }
+    }
+
     bool has_hours = (total_sec >= 3600.0);
-    std::string full_time = fmt_time_short(current_sec, has_hours) + " / " + fmt_time_short(total_sec, has_hours);
-    float time_x = forward_x + icon_size + 14.0f;
-    float time_y = center_y - 7.0f;
-    draw_ui_text(full_time, time_x, time_y, 14.0f, 0.9f, 0.95f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
 
-    // Calculate progress bar start AFTER time display and end BEFORE fullscreen button
-    float time_text_w = get_text_width(full_time, 14.0f);
-    float bar_x = time_x + time_text_w + 15.0f;
-    float fs_x = win_w - 42.0f;
-    float fs_y = center_y - (icon_size / 2.0f);
-    float bar_w = (fs_x - 15.0f) - bar_x;
-    float bar_y = center_y;
+    if (ui_alpha > 0.005f) {
+        float center_y = win_h - 40.0f;
+        float icon_size = 26.0f;
 
-    bool is_hover = (mouse_x >= bar_x - 10.0f && mouse_x <= bar_x + bar_w + 10.0f &&
-                    mouse_y >= bar_y - 20.0f && mouse_y <= bar_y + 20.0f);
+        // 1. Bottom Control Bar Icons (Far Left: Replay 5s, Play/Pause, Forward 5s)
+        float replay_x = 24.0f;
+        float play_x = 62.0f;
+        float forward_x = 100.0f;
+        float icon_y = center_y - (icon_size / 2.0f);
 
-    float bar_h = (is_hover || is_scrubbing) ? 8.0f : 5.0f;
-    float bar_pos_y = bar_y - (bar_h / 2.0f);
-    float track_radius = bar_h / 2.0f;
+        draw_ui_icon(tex_icon_replay5, replay_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        GLuint play_pause_tex = is_paused ? tex_icon_play : tex_icon_pause;
+        draw_ui_icon(play_pause_tex, play_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        draw_ui_icon(tex_icon_forward5, forward_x, icon_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
 
-    // 3. Progress Bar Track (Capsule rounded ends)
-    draw_ui_rounded_rect(bar_x, bar_pos_y, bar_w, bar_h, track_radius, 1.0f, 1.0f, 1.0f, 0.25f, ui_alpha, win_w, win_h);
+        // 2. Time Display Badge (Next to Forward button)
+        std::string full_time = fmt_time_short(current_sec, has_hours) + " / " + fmt_time_short(total_sec, has_hours);
+        float time_x = forward_x + icon_size + 14.0f;
+        float time_y = center_y - 7.0f;
+        draw_ui_text(full_time, time_x, time_y, 14.0f, 0.9f, 0.95f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
 
-    // 4. Progress Bar Fill (Vibrant Cyan / Electric Blue Capsule)
-    double progress_ratio = (total_sec > 0.0) ? std::max(0.0, std::min(1.0, current_sec / total_sec)) : 0.0;
-    float fill_w = static_cast<float>(bar_w * progress_ratio);
-    if (fill_w > 0.0f) {
-        float fill_radius = std::min(track_radius, fill_w / 2.0f);
-        draw_ui_rounded_rect(bar_x, bar_pos_y, fill_w, bar_h, fill_radius, 0.0f, 0.85f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
-    }
+        // Calculate progress bar start AFTER time display and end BEFORE fullscreen button
+        float time_text_w = get_text_width(full_time, 14.0f);
+        float bar_x = time_x + time_text_w + 15.0f;
+        float fs_x = win_w - 42.0f;
+        float fs_y = center_y - (icon_size / 2.0f);
+        float q_btn_w = 68.0f;
+        float q_btn_h = 24.0f;
+        float q_btn_x = fs_x - q_btn_w - 8.0f;
+        float q_btn_y = center_y - (q_btn_h / 2.0f);
 
-    // 5. Playback Knob (Glowing Circular Handle)
-    float knob_radius = (is_hover || is_scrubbing) ? 9.0f : 7.0f;
-    float knob_cx = bar_x + fill_w;
-    float knob_cy = bar_y;
+        float pl_btn_sz = 26.0f;
+        float pl_btn_x = show_quality_btn ? (q_btn_x - pl_btn_sz - 10.0f) : (fs_x - pl_btn_sz - 12.0f);
+        float pl_btn_y = fs_y;
 
-    // Glowing outer halo circle
-    draw_ui_circle(knob_cx, knob_cy, knob_radius + 4.0f, 0.0f, 0.85f, 1.0f, 0.35f, ui_alpha, win_w, win_h);
-    // Solid white circle handle
-    draw_ui_circle(knob_cx, knob_cy, knob_radius, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-    // Inner vibrant cyan dot
-    draw_ui_circle(knob_cx, knob_cy, knob_radius * 0.45f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        float right_limit = fs_x - 15.0f;
+        if (show_quality_btn) right_limit = q_btn_x - 12.0f;
+        if (show_playlist_btn) right_limit = pl_btn_x - 15.0f;
+        float bar_w = right_limit - bar_x;
+        float bar_y = center_y;
 
-    // 7. Hover Guide & Timestamp Tooltip Box (with optional Video Thumbnail Preview)
-    if ((is_hover || is_scrubbing) && total_sec > 0.0) {
-        double hover_ratio = std::max(0.0, std::min(1.0, (mouse_x - bar_x) / bar_w));
-        double hover_sec = hover_ratio * total_sec;
-        float h_x = bar_x + static_cast<float>(bar_w * hover_ratio);
+        bool is_hover = (mouse_x >= bar_x - 10.0f && mouse_x <= bar_x + bar_w + 10.0f &&
+                        mouse_y >= bar_y - 20.0f && mouse_y <= bar_y + 20.0f);
 
-        // Hover Vertical Guide line
-        draw_ui_rect(h_x - 1.0f, bar_pos_y - 4.0f, 2.0f, bar_h + 8.0f, 1.0f, 1.0f, 1.0f, 0.5f, ui_alpha, win_w, win_h);
+        float bar_h = (is_hover || is_scrubbing) ? 8.0f : 5.0f;
+        float bar_pos_y = bar_y - (bar_h / 2.0f);
+        float track_radius = bar_h / 2.0f;
 
-        std::string time_tip = fmt_time_short(hover_sec, has_hours);
-        float pill_w = has_hours ? 84.0f : 64.0f;
-        float pill_h = 24.0f;
-        float pill_rad = pill_h / 2.0f;
+        // 3. Progress Bar Track (Capsule rounded ends)
+        draw_ui_rounded_rect(bar_x, bar_pos_y, bar_w, bar_h, track_radius, 1.0f, 1.0f, 1.0f, 0.25f, ui_alpha, win_w, win_h);
 
-        if (has_thumbnail_texture && thumbnail_texture != 0) {
-            float tw = 160.0f;
-            float th = 90.0f;
-            float tx = std::max(bar_x, std::min(bar_x + bar_w - tw, h_x - (tw / 2.0f)));
-            float ty = bar_pos_y - (th + 38.0f);
-
-            // Semi-translucent dark background with uniform rounded border
-            draw_ui_rounded_rect(tx - 3.0f, ty - 3.0f, tw + 6.0f, th + 6.0f, 6.0f, 0.0f, 0.85f, 1.0f, 0.30f, ui_alpha, win_w, win_h);
-            draw_ui_rounded_rect(tx - 2.0f, ty - 2.0f, tw + 4.0f, th + 4.0f, 5.0f, 0.03f, 0.06f, 0.12f, 0.95f, ui_alpha, win_w, win_h);
-
-            // Thumbnail Image
-            draw_ui_icon(thumbnail_texture, tx, ty, tw, th, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-
-            // Hover timestamp capsule below thumbnail image
-            float pill_x = tx + (tw - pill_w) / 2.0f;
-            float pill_y = ty + th + 4.0f;
-
-            draw_ui_rounded_rect(pill_x, pill_y, pill_w, pill_h, pill_rad, 0.05f, 0.08f, 0.16f, 0.95f, ui_alpha, win_w, win_h);
-            draw_ui_string(time_tip, pill_x + 8.0f, pill_y + 4.0f, 11.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-        } else {
-            // Standard floating timestamp tooltip capsule
-            float pill_x = std::max(bar_x, std::min(bar_x + bar_w - pill_w, h_x - (pill_w / 2.0f)));
-            float pill_y = bar_pos_y - 42.0f;
-
-            draw_ui_rounded_rect(pill_x, pill_y, pill_w, pill_h, pill_rad, 0.05f, 0.08f, 0.16f, 0.95f, ui_alpha, win_w, win_h);
-            draw_ui_string(time_tip, pill_x + 8.0f, pill_y + 4.0f, 11.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-        }
-    }
-
-    // 8. Fullscreen Icon (Bottom Right)
-    GLuint fs_tex = is_fullscreen ? tex_icon_fullscreen_exit : tex_icon_fullscreen;
-    draw_ui_icon(fs_tex, fs_x, fs_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-
-    // 9. Top-Right "BACK" Button & Stats (Render ONLY in windowed mode, 100% clean in fullscreen like VLC)
-    if (!is_fullscreen) {
-        float back_btn_w = 110.0f;
-        float back_btn_h = 32.0f;
-        float back_btn_x = win_w - back_btn_w - 20.0f;
-        float back_btn_y = 36.0f;
-
-        bool back_hover = (mouse_x >= back_btn_x && mouse_x <= back_btn_x + back_btn_w &&
-                          mouse_y >= back_btn_y && mouse_y <= back_btn_y + back_btn_h);
-
-        if (back_hover) {
-            draw_ui_rounded_rect(back_btn_x, back_btn_y, back_btn_w, back_btn_h, 16.0f, 0.0f, 0.85f, 1.0f, 0.90f, ui_alpha, win_w, win_h);
-            draw_ui_string("< BACK", back_btn_x + 22.0f, back_btn_y + 8.0f, 10.0f, 14.0f, 0.02f, 0.05f, 0.10f, 1.0f, ui_alpha, win_w, win_h);
-        } else {
-            draw_ui_rounded_rect(back_btn_x, back_btn_y, back_btn_w, back_btn_h, 16.0f, 0.0f, 0.40f, 0.70f, 0.45f, ui_alpha, win_w, win_h);
-            draw_ui_string("< BACK", back_btn_x + 22.0f, back_btn_y + 8.0f, 10.0f, 14.0f, 1.0f, 1.0f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
+        // 4. Progress Bar Fill (Vibrant Cyan / Electric Blue Capsule)
+        double progress_ratio = (total_sec > 0.0) ? std::max(0.0, std::min(1.0, current_sec / total_sec)) : 0.0;
+        float fill_w = static_cast<float>(bar_w * progress_ratio);
+        if (fill_w > 0.0f) {
+            float fill_radius = std::min(track_radius, fill_w / 2.0f);
+            draw_ui_rounded_rect(bar_x, bar_pos_y, fill_w, bar_h, fill_radius, 0.0f, 0.85f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
         }
 
-        // 10. Statistics Icon (Top Right, to the left of BACK button)
-        float stats_x = back_btn_x - 38.0f;
-        float stats_y = back_btn_y + 5.0f;
+        // 5. Playback Knob (Glowing Circular Handle)
+        float knob_radius = (is_hover || is_scrubbing) ? 9.0f : 7.0f;
+        float knob_cx = bar_x + fill_w;
+        float knob_cy = bar_y;
 
-        if (show_stats) {
-            draw_ui_icon(tex_icon_stats, stats_x, stats_y, icon_size, icon_size, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
-        } else {
-            draw_ui_icon(tex_icon_stats, stats_x, stats_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        // Glowing outer halo circle
+        draw_ui_circle(knob_cx, knob_cy, knob_radius + 4.0f, 0.0f, 0.85f, 1.0f, 0.35f, ui_alpha, win_w, win_h);
+        // Solid white circle handle
+        draw_ui_circle(knob_cx, knob_cy, knob_radius, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        // Inner vibrant cyan dot
+        draw_ui_circle(knob_cx, knob_cy, knob_radius * 0.45f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+
+        // 7. Hover Guide & Timestamp Tooltip Box (with optional Video Thumbnail Preview)
+        if ((is_hover || is_scrubbing) && total_sec > 0.0) {
+            double hover_ratio = std::max(0.0, std::min(1.0, (mouse_x - bar_x) / bar_w));
+            double hover_sec = hover_ratio * total_sec;
+            float h_x = bar_x + static_cast<float>(bar_w * hover_ratio);
+
+            // Hover Vertical Guide line
+            draw_ui_rect(h_x - 1.0f, bar_pos_y - 4.0f, 2.0f, bar_h + 8.0f, 1.0f, 1.0f, 1.0f, 0.5f, ui_alpha, win_w, win_h);
+
+            std::string time_tip = fmt_time_short(hover_sec, has_hours);
+            float pill_w = has_hours ? 84.0f : 64.0f;
+            float pill_h = 24.0f;
+            float pill_rad = pill_h / 2.0f;
+
+            if (has_thumbnail_texture && thumbnail_texture != 0) {
+                float tw = 160.0f;
+                float th = 90.0f;
+                float tx = std::max(bar_x, std::min(bar_x + bar_w - tw, h_x - (tw / 2.0f)));
+                float ty = bar_pos_y - (th + 38.0f);
+
+                // Semi-translucent dark background with uniform rounded border
+                draw_ui_rounded_rect(tx - 3.0f, ty - 3.0f, tw + 6.0f, th + 6.0f, 6.0f, 0.0f, 0.85f, 1.0f, 0.30f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(tx - 2.0f, ty - 2.0f, tw + 4.0f, th + 4.0f, 5.0f, 0.03f, 0.06f, 0.12f, 0.95f, ui_alpha, win_w, win_h);
+
+                // Thumbnail Image
+                draw_ui_icon(thumbnail_texture, tx, ty, tw, th, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+
+                // Hover timestamp capsule below thumbnail image
+                float pill_x = tx + (tw - pill_w) / 2.0f;
+                float pill_y = ty + th + 4.0f;
+
+                draw_ui_rounded_rect(pill_x, pill_y, pill_w, pill_h, pill_rad, 0.05f, 0.08f, 0.16f, 0.95f, ui_alpha, win_w, win_h);
+                draw_ui_string(time_tip, pill_x + 8.0f, pill_y + 4.0f, 11.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+            } else {
+                // Standard floating timestamp tooltip capsule
+                float pill_x = std::max(bar_x, std::min(bar_x + bar_w - pill_w, h_x - (pill_w / 2.0f)));
+                float pill_y = bar_pos_y - 42.0f;
+
+                draw_ui_rounded_rect(pill_x, pill_y, pill_w, pill_h, pill_rad, 0.05f, 0.08f, 0.16f, 0.95f, ui_alpha, win_w, win_h);
+                draw_ui_string(time_tip, pill_x + 8.0f, pill_y + 4.0f, 11.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+            }
         }
-    }
 
-    // 10. Center Screen Pause Badge Overlay
-    if (is_paused) {
-        float center_sz = 48.0f;
-        float center_x = (win_w - center_sz) / 2.0f;
-        float center_y_screen = (win_h - center_sz) / 2.0f;
-        draw_ui_icon(tex_icon_pause, center_x, center_y_screen, center_sz, center_sz, 1.0f, 1.0f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
+        // 8. Fullscreen Icon (Bottom Right)
+        GLuint fs_tex = is_fullscreen ? tex_icon_fullscreen_exit : tex_icon_fullscreen;
+        bool fs_hover = (mouse_x >= fs_x - 6.0f && mouse_x <= fs_x + icon_size + 6.0f &&
+                         mouse_y >= fs_y - 6.0f && mouse_y <= fs_y + icon_size + 6.0f);
+        if (fs_hover) {
+            draw_ui_icon(fs_tex, fs_x, fs_y, icon_size, icon_size, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        } else {
+            draw_ui_icon(fs_tex, fs_x, fs_y, icon_size, icon_size, 1.0f, 1.0f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        }
+
+        // 9. Playlist Button (Next to Fullscreen)
+        if (show_playlist_btn) {
+            bool pl_hover = (mouse_x >= pl_btn_x - 6.0f && mouse_x <= pl_btn_x + pl_btn_sz + 6.0f &&
+                             mouse_y >= pl_btn_y - 6.0f && mouse_y <= pl_btn_y + pl_btn_sz + 6.0f);
+            if (is_playlist_open || pl_hover) {
+                draw_ui_rounded_rect(pl_btn_x - 3.0f, pl_btn_y - 3.0f, pl_btn_sz + 6.0f, pl_btn_sz + 6.0f, 6.0f, 0.0f, 0.80f, 1.0f, 0.25f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 6.0f, 15.0f, 2.5f, 1.25f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 12.0f, 12.0f, 2.5f, 1.25f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 18.0f, 9.0f, 2.5f, 1.25f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+                draw_ui_circle(pl_btn_x + 20.0f, pl_btn_y + 15.0f, 3.0f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+            } else {
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 6.0f, 15.0f, 2.5f, 1.25f, 0.95f, 0.96f, 0.98f, 0.90f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 12.0f, 12.0f, 2.5f, 1.25f, 0.95f, 0.96f, 0.98f, 0.90f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(pl_btn_x + 3.0f, pl_btn_y + 18.0f, 9.0f, 2.5f, 1.25f, 0.95f, 0.96f, 0.98f, 0.90f, ui_alpha, win_w, win_h);
+                draw_ui_circle(pl_btn_x + 20.0f, pl_btn_y + 15.0f, 2.5f, 0.95f, 0.96f, 0.98f, 0.90f, ui_alpha, win_w, win_h);
+            }
+        }
+
+        // 9.5 Video Quality Button (Directly next to Fullscreen)
+        if (show_quality_btn) {
+            bool q_hover = (mouse_x >= q_btn_x - 4.0f && mouse_x <= q_btn_x + q_btn_w + 4.0f &&
+                            mouse_y >= q_btn_y - 4.0f && mouse_y <= q_btn_y + q_btn_h + 4.0f);
+
+            if (is_quality_menu_open || q_hover) {
+                draw_ui_rounded_rect(q_btn_x - 2.0f, q_btn_y - 2.0f, q_btn_w + 4.0f, q_btn_h + 4.0f, 6.0f,
+                                     0.0f, 0.85f, 1.0f, 0.35f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(q_btn_x, q_btn_y, q_btn_w, q_btn_h, 5.0f,
+                                     0.04f, 0.12f, 0.22f, 0.95f, ui_alpha, win_w, win_h);
+            } else {
+                draw_ui_rounded_rect(q_btn_x, q_btn_y, q_btn_w, q_btn_h, 5.0f,
+                                     1.0f, 1.0f, 1.0f, 0.20f, ui_alpha, win_w, win_h);
+                draw_ui_rounded_rect(q_btn_x + 1.0f, q_btn_y + 1.0f, q_btn_w - 2.0f, q_btn_h - 2.0f, 4.0f,
+                                     0.05f, 0.08f, 0.14f, 0.85f, ui_alpha, win_w, win_h);
+            }
+
+            std::string badge_text = quality_label.empty() ? "HD" : quality_label;
+            float font_sz = 11.5f;
+            float text_w = get_text_width(badge_text, font_sz);
+            float text_x = q_btn_x + (q_btn_w - text_w) / 2.0f;
+            float text_y = q_btn_y + 5.0f;
+            if (is_quality_menu_open || q_hover) {
+                draw_ui_text(badge_text, text_x, text_y, font_sz, 0.0f, 0.88f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+            } else {
+                draw_ui_text(badge_text, text_x, text_y, font_sz, 0.92f, 0.95f, 0.98f, 0.95f, ui_alpha, win_w, win_h);
+            }
+        }
+
+        // 10. Center Screen Pause Badge Overlay
+        if (is_paused) {
+            float center_sz = 48.0f;
+            float center_x = (win_w - center_sz) / 2.0f;
+            float center_y_screen = (win_h - center_sz) / 2.0f;
+            draw_ui_icon(tex_icon_pause, center_x, center_y_screen, center_sz, center_sz, 1.0f, 1.0f, 1.0f, 0.95f, ui_alpha, win_w, win_h);
+        }
     }
 
     // 11. Statistics Info Popup Window (Top Right below details/stats icon)
     if (show_stats) {
+        float pop_alpha = 1.0f;
         float pop_w = 420.0f;
         float pop_h = 240.0f;
         float pop_x = std::max(20.0f, win_w - pop_w - 20.0f);
-        float pop_y = is_fullscreen ? 20.0f : (36.0f + 5.0f + icon_size + 10.0f);
+        float pop_y = (is_fullscreen ? 16.0f : 36.0f) + 34.0f + 10.0f;
 
-        // Uniform 1px subtle glass/cyan border around the entire rounded card
-        draw_ui_rounded_rect(pop_x, pop_y, pop_w, pop_h, 8.0f, 0.0f, 0.85f, 1.0f, 0.30f, ui_alpha, win_w, win_h);
-
-        // Dark translucent card inner fill
-        draw_ui_rounded_rect(pop_x + 1.0f, pop_y + 1.0f, pop_w - 2.0f, pop_h - 2.0f, 7.0f, 0.04f, 0.07f, 0.14f, 0.94f, ui_alpha, win_w, win_h);
+        // Dark translucent rounded card fill
+        draw_ui_rounded_rect(pop_x, pop_y, pop_w, pop_h, 20.0f, 0.04f, 0.07f, 0.14f, 0.94f, pop_alpha, win_w, win_h);
 
         // Text content
         float text_x = pop_x + 15.0f;
         float text_y = pop_y + 15.0f;
         float line_h = 18.0f;
 
-        draw_ui_string("VIDEO TELEMETRY & STATS", text_x, text_y, 11.0f, 14.0f, 0.0f, 0.85f, 1.0f, 1.0f, ui_alpha, win_w, win_h);
+        draw_ui_string("VIDEO TELEMETRY & STATS", text_x, text_y, 11.0f, 14.0f, 0.0f, 0.85f, 1.0f, 1.0f, pop_alpha, win_w, win_h);
         text_y += line_h + 5.0f;
 
-        draw_ui_string("File: " + video_name, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("Size: " + video_size, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("Date: " + video_date, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("Resolution: " + video_resolution, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("Codec: " + codec_name, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("FPS: " + std::to_string(static_cast<int>(fps)), text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("HW Accel: " + hw_status, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("File: " + video_name, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("Size: " + video_size, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("Date: " + video_date, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("Resolution: " + video_resolution, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("Codec: " + codec_name, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("FPS: " + std::to_string(static_cast<int>(fps)), text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("HW Accel: " + hw_status, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
         std::string cas_str = sharpness_enabled ? "ENABLED (0.65)" : "DISABLED";
-        draw_ui_string("CAS Clarity: " + cas_str, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
-        draw_ui_string("Aspect Ratio: " + get_aspect_ratio_name(), text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("CAS Clarity: " + cas_str, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
+        draw_ui_string("Aspect Ratio: " + get_aspect_ratio_name(), text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h); text_y += line_h;
         
         std::string time_str = fmt_time_short(current_sec, has_hours) + " / " + fmt_time_short(total_sec, has_hours);
-        draw_ui_string("Playback: " + time_str, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, ui_alpha, win_w, win_h);
+        draw_ui_string("Playback: " + time_str, text_x, text_y, 10.0f, 13.0f, 1.0f, 1.0f, 1.0f, 0.9f, pop_alpha, win_w, win_h);
     }
 }
 
@@ -1406,84 +1553,121 @@ bool ShaderRenderer::save_framebuffer_screenshot(int width, int height, const st
     return true;
 }
 
-void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y) {
+WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool is_fullscreen) {
+    WelcomeGeometry geom;
+    if (win_w <= 0 || win_h <= 0) return geom;
+
+    geom.scale = std::clamp(std::min(static_cast<float>(win_w) / 1280.0f, static_cast<float>(win_h) / 720.0f), 0.85f, 1.8f);
+    geom.header_y = is_fullscreen ? 0.0f : 26.0f;
+    geom.header_h = 44.0f;
+
+    geom.center_x = win_w / 2.0f;
+    float usable_h = win_h - (geom.header_y + geom.header_h);
+    geom.center_y = (geom.header_y + geom.header_h) + usable_h * 0.40f;
+
+    geom.circle_r = 50.0f * geom.scale;
+
+    float gap_y = 38.0f * geom.scale;
+    geom.cap1_h = 42.0f * geom.scale;
+    geom.cap2_h = geom.cap1_h;
+    geom.cap1_w = 175.0f * geom.scale;
+    geom.cap2_w = 175.0f * geom.scale;
+    float cap_gap = 20.0f * geom.scale;
+
+    float cap_y = geom.center_y + geom.circle_r + gap_y;
+    geom.cap1_y = cap_y;
+    geom.cap2_y = cap_y;
+
+    geom.cap1_x = geom.center_x - geom.cap1_w - (cap_gap * 0.5f);
+    geom.cap2_x = geom.center_x + (cap_gap * 0.5f);
+
+    return geom;
+}
+
+int ShaderRenderer::hit_test_welcome_screen(int win_w, int win_h, double mx, double my, bool is_fullscreen) {
+    auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
+    // 1: Select Folder capsule
+    if (mx >= geom.cap1_x && mx <= geom.cap1_x + geom.cap1_w &&
+        my >= geom.cap1_y && my <= geom.cap1_y + geom.cap1_h) {
+        return 1;
+    }
+    // 2: Show Videos capsule
+    if (mx >= geom.cap2_x && mx <= geom.cap2_x + geom.cap2_w &&
+        my >= geom.cap2_y && my <= geom.cap2_y + geom.cap2_h) {
+        return 2;
+    }
+    return 0;
+}
+
+void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen) {
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
     glClearColor(0.035f, 0.045f, 0.075f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Responsive scaling factor based on display resolution (scaled comfortably for fullscreen/HiDPI)
-    float scale = std::clamp(std::min(static_cast<float>(win_w) / 1280.0f, static_cast<float>(win_h) / 720.0f), 0.85f, 2.0f);
+    auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
 
-    // Central Drag & Drop Card Dimensions
-    float card_w = std::min(static_cast<float>(win_w) - 40.0f, 680.0f * scale);
-    float card_h = std::min(static_cast<float>(win_h) - 40.0f, 380.0f * scale);
-    float card_x = (static_cast<float>(win_w) - card_w) / 2.0f;
-    float card_y = (static_cast<float>(win_h) - card_h) / 2.0f;
+    // Top Header Bar: Clean VMP title only (NO counter badge, NO select folder button)
+    draw_ui_rect(0, geom.header_y, win_w, geom.header_h, 0.05f, 0.07f, 0.12f, 0.98f, 1.0f, win_w, win_h);
+    draw_ui_rect(0, geom.header_y + geom.header_h - 1.0f, win_w, 1.0f, 0.14f, 0.18f, 0.26f, 0.70f, 1.0f, win_w, win_h);
 
-    // Main Card background (clean VLC dark card with 1px border, NO hover halo)
-    draw_ui_rounded_rect(card_x - 1.0f, card_y - 1.0f, card_w + 2.0f, card_h + 2.0f, 
-                         17.0f * scale, 0.18f, 0.20f, 0.24f, 0.95f, 1.0f, win_w, win_h);
-    draw_ui_rounded_rect(card_x, card_y, card_w, card_h, 
-                         16.0f * scale, 0.08f, 0.09f, 0.12f, 0.98f, 1.0f, win_w, win_h);
+    // VMP Title in top header
+    draw_ui_text("VMP", 24.0f, geom.header_y + 14.0f, 16.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
 
-    // Inner subtle border
-    draw_ui_rounded_rect(card_x + 8.0f * scale, card_y + 8.0f * scale, 
-                         card_w - 16.0f * scale, card_h - 16.0f * scale, 
-                         12.0f * scale, 0.16f, 0.20f, 0.26f, 0.35f, 1.0f, win_w, win_h);
+    // Interactive Hover Hit Testing (only for the two capsules)
+    int hover_hit = hit_test_welcome_screen(win_w, win_h, mouse_x, mouse_y, is_fullscreen);
+    bool cap1_hover = (hover_hit == 1);
+    bool cap2_hover = (hover_hit == 2);
 
-    // Central Icon (clean media emblem, no glowing halo)
-    float icon_sz = 64.0f * scale;
-    float icon_cx = card_x + (card_w - icon_sz) / 2.0f;
-    float icon_cy = card_y + (35.0f * scale);
+    // Center Play Button Circle (purely decorative/static, no hover color change or click action)
+    // 1. Outer subtle border
+    draw_ui_circle(geom.center_x, geom.center_y, geom.circle_r + 2.0f, 0.16f, 0.22f, 0.32f, 0.75f, 1.0f, win_w, win_h);
 
-    draw_ui_circle(icon_cx + icon_sz / 2.0f, icon_cy + icon_sz / 2.0f, 40.0f * scale, 0.12f, 0.14f, 0.18f, 0.90f, 1.0f, win_w, win_h);
-    draw_ui_icon(tex_icon_play, icon_cx, icon_cy, icon_sz, icon_sz, 0.0f, 0.70f, 0.95f, 0.90f, 1.0f, win_w, win_h);
+    // 2. Play circle surface fill
+    draw_ui_circle(geom.center_x, geom.center_y, geom.circle_r, 0.06f, 0.09f, 0.14f, 0.98f, 1.0f, win_w, win_h);
 
-    // Main Title
-    std::string title_str = "VMP - VIDEO MAX PLAYER";
-    float title_font_sz = 22.0f * scale;
-    float title_w = get_text_width(title_str, title_font_sz);
-    float title_x = card_x + (card_w - title_w) / 2.0f;
-    float title_y = icon_cy + icon_sz + (22.0f * scale);
-    draw_ui_text(title_str, title_x, title_y, title_font_sz, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    // 3. Center Play Icon
+    float play_icon_sz = 46.0f * geom.scale;
+    float icon_x = std::round(geom.center_x + (2.0f * geom.scale) - (72.0f / 128.0f) * play_icon_sz);
+    float icon_y = std::round(geom.center_y - play_icon_sz * 0.5f);
+    draw_ui_icon(tex_icon_play, icon_x, icon_y, play_icon_sz, play_icon_sz, 0.0f, 0.78f, 1.0f, 0.90f, 1.0f, win_w, win_h);
 
-    // Action Subtitle
-    std::string action_str = "DROP YOUR FOLDER OR VIDEO HERE";
-    float act_font_sz = 15.0f * scale;
-    float act_w = get_text_width(action_str, act_font_sz);
-    float act_x = card_x + (card_w - act_w) / 2.0f;
-    float act_y = title_y + (32.0f * scale);
-    draw_ui_text(action_str, act_x, act_y, act_font_sz, 0.0f, 0.88f, 1.0f, 0.95f, 1.0f, win_w, win_h);
-
-    // Supported Formats Badge
-    std::string fmt_str = "MP4  MKV  WEBM  AVI  MOV  FLV  TS  WMV";
-    float fmt_font_sz = 12.0f * scale;
-    float fmt_w = get_text_width(fmt_str, fmt_font_sz);
-    float fmt_x = card_x + (card_w - fmt_w) / 2.0f;
-    float fmt_y = act_y + (24.0f * scale);
-    draw_ui_text(fmt_str, fmt_x, fmt_y, fmt_font_sz, 0.65f, 0.75f, 0.85f, 0.70f, 1.0f, win_w, win_h);
-
-    // Interactive "OPEN FOLDER" Button
-    float btn_w = 200.0f * scale;
-    float btn_h = 36.0f * scale;
-    float btn_x = card_x + (card_w - btn_w) / 2.0f;
-    float btn_y = card_y + card_h - (60.0f * scale);
-
-    bool btn_hover = (mouse_x >= btn_x && mouse_x <= btn_x + btn_w &&
-                      mouse_y >= btn_y && mouse_y <= btn_y + btn_h);
-
-    std::string btn_txt = "OPEN FOLDER (Ctrl+O)";
-    float txt_font_sz = 13.5f * scale;
-    float txt_w = get_text_width(btn_txt, txt_font_sz);
-    float txt_x = btn_x + (btn_w - txt_w) / 2.0f;
-
-    if (btn_hover) {
-        draw_ui_rounded_rect(btn_x, btn_y, btn_w, btn_h, btn_h / 2.0f, 0.0f, 0.50f, 0.85f, 0.90f, 1.0f, win_w, win_h);
-        draw_ui_text(btn_txt, txt_x, btn_y + (10.0f * scale), txt_font_sz, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    // --- Capsule 1: "Select Folder" ---
+    float cap_radius = geom.cap1_h * 0.5f;
+    // Outer border
+    draw_ui_rounded_rect(geom.cap1_x - 1.0f, geom.cap1_y - 1.0f, geom.cap1_w + 2.0f, geom.cap1_h + 2.0f,
+                         cap_radius + 1.0f, 0.0f, 0.75f, 1.0f, cap1_hover ? 0.90f : 0.25f, 1.0f, win_w, win_h);
+    // Fill
+    draw_ui_rounded_rect(geom.cap1_x, geom.cap1_y, geom.cap1_w, geom.cap1_h,
+                         cap_radius, cap1_hover ? 0.09f : 0.06f, cap1_hover ? 0.16f : 0.09f, cap1_hover ? 0.26f : 0.14f, 0.95f, 1.0f, win_w, win_h);
+    // Text
+    std::string cap1_txt = "Select Folder";
+    float font_sz = 13.5f * geom.scale;
+    float txt1_w = get_text_width(cap1_txt, font_sz);
+    float txt1_x = geom.cap1_x + (geom.cap1_w - txt1_w) * 0.5f;
+    float txt1_y = geom.cap1_y + (geom.cap1_h - font_sz) * 0.5f;
+    if (cap1_hover) {
+        draw_ui_text(cap1_txt, txt1_x, txt1_y, font_sz, 0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
     } else {
-        draw_ui_rounded_rect(btn_x, btn_y, btn_w, btn_h, btn_h / 2.0f, 0.16f, 0.20f, 0.28f, 0.85f, 1.0f, win_w, win_h);
-        draw_ui_text(btn_txt, txt_x, btn_y + (10.0f * scale), txt_font_sz, 0.90f, 0.92f, 0.95f, 0.95f, 1.0f, win_w, win_h);
+        draw_ui_text(cap1_txt, txt1_x, txt1_y, font_sz, 0.92f, 0.94f, 0.98f, 0.95f, 1.0f, win_w, win_h);
+    }
+
+    // --- Capsule 2: "Show Videos" ---
+    // Outer border
+    draw_ui_rounded_rect(geom.cap2_x - 1.0f, geom.cap2_y - 1.0f, geom.cap2_w + 2.0f, geom.cap2_h + 2.0f,
+                         cap_radius + 1.0f, 0.0f, 0.75f, 1.0f, cap2_hover ? 0.90f : 0.25f, 1.0f, win_w, win_h);
+    // Fill
+    draw_ui_rounded_rect(geom.cap2_x, geom.cap2_y, geom.cap2_w, geom.cap2_h,
+                         cap_radius, cap2_hover ? 0.09f : 0.06f, cap2_hover ? 0.16f : 0.09f, cap2_hover ? 0.26f : 0.14f, 0.95f, 1.0f, win_w, win_h);
+    // Text
+    std::string cap2_txt = "Show Videos";
+    float txt2_w = get_text_width(cap2_txt, font_sz);
+    float txt2_x = geom.cap2_x + (geom.cap2_w - txt2_w) * 0.5f;
+    float txt2_y = geom.cap2_y + (geom.cap2_h - font_sz) * 0.5f;
+    if (cap2_hover) {
+        draw_ui_text(cap2_txt, txt2_x, txt2_y, font_sz, 0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_text(cap2_txt, txt2_x, txt2_y, font_sz, 0.92f, 0.94f, 0.98f, 0.95f, 1.0f, win_w, win_h);
     }
 }
 
@@ -1501,152 +1685,259 @@ GLuint ShaderRenderer::create_rgb_texture(const uint8_t* rgb_data, int width, in
     return tex;
 }
 
+GalleryGeometry ShaderRenderer::get_gallery_geometry(int win_w, int win_h, size_t item_count, float scroll_y, bool is_fullscreen) {
+    GalleryGeometry g;
+    if (win_w <= 0 || win_h <= 0) return g;
+
+    float menu_bar_h = is_fullscreen ? 0.0f : 26.0f;
+    g.header_y = menu_bar_h;
+    g.header_h = 56.0f;
+    g.grid_top = g.header_y + g.header_h + 18.0f;
+
+    g.pad_x = 24.0f;
+    g.gap_x = 18.0f;
+    g.gap_y = 20.0f;
+    g.sbar_w = 8.0f;
+
+    // Reserve 20px on the right for the sleek scrollbar
+    float sbar_reserve = 20.0f;
+    float avail_w = static_cast<float>(win_w) - 2.0f * g.pad_x - sbar_reserve;
+    if (avail_w < 100.0f) avail_w = 100.0f;
+
+    // 5 cards per row on desktop (width >= 1000px):
+    if (avail_w >= 1000.0f) {
+        g.num_cols = 5;
+    } else {
+        g.num_cols = std::max(2, std::min(4, static_cast<int>((avail_w + g.gap_x) / 240.0f)));
+    }
+
+    g.card_w = (avail_w - static_cast<float>(g.num_cols - 1) * g.gap_x) / static_cast<float>(g.num_cols);
+    g.inner_pad = 7.0f;
+    g.thumb_w = g.card_w - 2.0f * g.inner_pad;
+    g.thumb_h = g.thumb_w * (9.0f / 16.0f);
+    g.text_h = 64.0f;
+    g.card_h = g.inner_pad + g.thumb_h + g.text_h;
+
+    g.num_rows = (static_cast<int>(item_count) + g.num_cols - 1) / g.num_cols;
+    g.total_content_h = (g.num_rows > 0) ? (static_cast<float>(g.num_rows) * (g.card_h + g.gap_y) - g.gap_y) : 0.0f;
+    g.view_height = static_cast<float>(win_h) - g.grid_top - 10.0f;
+    if (g.view_height < 50.0f) g.view_height = 50.0f;
+
+    g.max_scroll_y = std::max(0.0f, g.total_content_h - g.view_height + 20.0f);
+
+    // Right-Hand Scrollbar Geometry
+    g.sbar_x = static_cast<float>(win_w) - g.sbar_w - 6.0f;
+    g.sbar_track_y = g.grid_top;
+    g.sbar_track_h = static_cast<float>(win_h) - g.grid_top - 12.0f;
+    if (g.sbar_track_h < 40.0f) g.sbar_track_h = 40.0f;
+
+    if (g.total_content_h > 0.0f) {
+        float ratio = g.view_height / g.total_content_h;
+        g.thumb_h_bar = std::clamp(ratio * g.sbar_track_h, 36.0f, g.sbar_track_h);
+    } else {
+        g.thumb_h_bar = g.sbar_track_h;
+    }
+
+    float scroll_pct = (g.max_scroll_y > 0.0f) ? std::clamp(scroll_y / g.max_scroll_y, 0.0f, 1.0f) : 0.0f;
+    g.thumb_y_bar = g.sbar_track_y + scroll_pct * (g.sbar_track_h - g.thumb_h_bar);
+
+    return g;
+}
+
 void ShaderRenderer::render_folder_gallery(int win_w, int win_h, double mouse_x, double mouse_y,
                                            const std::string& folder_path, const std::vector<FolderMediaItem>& items,
-                                           int scroll_offset, bool is_fullscreen) {
+                                           float scroll_y, bool is_fullscreen, bool is_dragging_scrollbar) {
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
     glClearColor(0.035f, 0.045f, 0.075f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // 1. Header Bar (shifted below VLC menu bar if not fullscreen)
-    float menu_bar_h = is_fullscreen ? 0.0f : 28.0f;
-    float header_y = menu_bar_h;
-    float header_h = 56.0f;
-    draw_ui_rect(0, header_y, win_w, header_h, 0.05f, 0.07f, 0.12f, 0.95f, 1.0f, win_w, win_h);
-    draw_ui_rect(0, header_y + header_h - 1.0f, win_w, 1.0f, 0.0f, 0.85f, 1.0f, 0.35f, 1.0f, win_w, win_h);
-
-    // Folder Name Title
-    std::string folder_display = "FOLDER: " + folder_path;
-    if (folder_display.length() > 38) {
-        folder_display = "FOLDER: ..." + folder_path.substr(folder_path.length() - 32);
-    }
-    std::string count_str = " (" + std::to_string(items.size()) + " Videos)";
-    draw_ui_text(folder_display + count_str, 24.0f, header_y + 18.0f, 15.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-
-    // "SELECT FOLDER" Button on Top Right
-    float chg_btn_w = 170.0f;
-    float chg_btn_h = 32.0f;
-    float chg_btn_x = win_w - chg_btn_w - 24.0f;
-    float chg_btn_y = header_y + 12.0f;
-
-    bool chg_hover = (mouse_x >= chg_btn_x && mouse_x <= chg_btn_x + chg_btn_w &&
-                      mouse_y >= chg_btn_y && mouse_y <= chg_btn_y + chg_btn_h);
-
-    std::string sel_txt = "SELECT FOLDER";
-    float sel_w = get_text_width(sel_txt, 14.0f);
-    float sel_x = chg_btn_x + (chg_btn_w - sel_w) / 2.0f;
-
-    if (chg_hover) {
-        draw_ui_rounded_rect(chg_btn_x, chg_btn_y, chg_btn_w, chg_btn_h, 16.0f, 0.0f, 0.85f, 1.0f, 0.90f, 1.0f, win_w, win_h);
-        draw_ui_text(sel_txt, sel_x, chg_btn_y + 8.0f, 14.0f, 0.02f, 0.05f, 0.10f, 1.0f, 1.0f, win_w, win_h);
-    } else {
-        draw_ui_rounded_rect(chg_btn_x, chg_btn_y, chg_btn_w, chg_btn_h, 16.0f, 0.0f, 0.40f, 0.70f, 0.45f, 1.0f, win_w, win_h);
-        draw_ui_text(sel_txt, sel_x, chg_btn_y + 8.0f, 14.0f, 1.0f, 1.0f, 1.0f, 0.95f, 1.0f, win_w, win_h);
-    }
+    auto geom = get_gallery_geometry(win_w, win_h, items.size(), scroll_y, is_fullscreen);
 
     if (items.empty()) {
         std::string empty_msg = "NO MEDIA FILES FOUND IN THIS FOLDER";
         float msg_w = get_text_width(empty_msg, 16.0f);
         draw_ui_text(empty_msg, (win_w - msg_w) / 2.0f, win_h / 2.0f - 20.0f, 16.0f, 0.8f, 0.8f, 0.8f, 0.7f, 1.0f, win_w, win_h);
-        return;
-    }
+    } else {
+        // Scissor test to cleanly mask cards under header
+        glEnable(GL_SCISSOR_TEST);
+        int scissor_bottom = 0;
+        int scissor_h = std::max(0, win_h - static_cast<int>(geom.header_y + geom.header_h));
+        glScissor(0, scissor_bottom, win_w, scissor_h);
 
-    // 2. Responsive Grid Geometry Calculation
-    float grid_top = header_y + header_h + 16.0f;
-    float pad_x = 24.0f;
-    float gap_x = 18.0f;
-    float gap_y = 20.0f;
-    float avail_w = static_cast<float>(win_w) - 2.0f * pad_x;
+        float thumb_radius = 8.0f;
 
-    int num_cols = std::max(2, std::min(6, static_cast<int>((avail_w + gap_x) / 240.0f)));
-    float card_w = (avail_w - (num_cols - 1) * gap_x) / num_cols;
-    float thumb_h = card_w * (9.0f / 16.0f); // 16:9 thumbnail aspect ratio
-    float text_h = 44.0f;
-    float card_h = thumb_h + text_h;
+        for (size_t i = 0; i < items.size(); i++) {
+            int r = static_cast<int>(i) / geom.num_cols;
+            int c = static_cast<int>(i) % geom.num_cols;
 
-    int num_rows = (static_cast<int>(items.size()) + num_cols - 1) / num_cols;
-    int scroll_row = std::max(0, std::min(num_rows - 1, scroll_offset));
+            float card_x = geom.pad_x + static_cast<float>(c) * (geom.card_w + geom.gap_x);
+            float card_y = geom.grid_top + static_cast<float>(r) * (geom.card_h + geom.gap_y) - scroll_y;
 
-    for (size_t i = 0; i < items.size(); i++) {
-        int r = static_cast<int>(i) / num_cols;
-        int c = static_cast<int>(i) % num_cols;
-
-        int row_on_screen = r - scroll_row;
-        if (row_on_screen < 0) continue;
-
-        float card_x = pad_x + c * (card_w + gap_x);
-        float card_y = grid_top + row_on_screen * (card_h + gap_y);
-
-        if (card_y + card_h > win_h + 50.0f) break;
-
-        bool card_hover = (mouse_x >= card_x && mouse_x <= card_x + card_w &&
-                           mouse_y >= card_y && mouse_y <= card_y + card_h);
-
-        // Card Outer Border and Background Panel
-        if (card_hover) {
-            draw_ui_rounded_rect(card_x - 3.0f, card_y - 3.0f, card_w + 6.0f, card_h + 6.0f, 14.0f, 0.0f, 0.85f, 1.0f, 0.40f, 1.0f, win_w, win_h);
-            draw_ui_rounded_rect(card_x, card_y, card_w, card_h, 12.0f, 0.08f, 0.12f, 0.20f, 0.98f, 1.0f, win_w, win_h);
-        } else {
-            draw_ui_rounded_rect(card_x, card_y, card_w, card_h, 12.0f, 0.05f, 0.07f, 0.12f, 0.90f, 1.0f, win_w, win_h);
-        }
-
-        // Thumbnail Preview
-        if (items[i].thumb_tex != 0) {
-            draw_ui_icon(items[i].thumb_tex, card_x, card_y, card_w, thumb_h, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-        } else {
-            // Placeholder dark container with glowing play icon
-            draw_ui_rounded_rect(card_x, card_y, card_w, thumb_h, 10.0f, 0.03f, 0.04f, 0.08f, 1.0f, 1.0f, win_w, win_h);
-            float ph_icon_sz = 32.0f;
-            draw_ui_icon(tex_icon_play, card_x + (card_w - ph_icon_sz) / 2.0f, card_y + (thumb_h - ph_icon_sz) / 2.0f,
-                         ph_icon_sz, ph_icon_sz, 0.0f, 0.85f, 1.0f, 0.75f, 1.0f, win_w, win_h);
-        }
-
-        // Thumbnail Top-Left Index Tag
-        char idx_buf[16];
-        snprintf(idx_buf, sizeof(idx_buf), "#%02d", static_cast<int>(i) + 1);
-        float tag_w = 34.0f, tag_h = 18.0f;
-        draw_ui_rounded_rect(card_x + 6.0f, card_y + 6.0f, tag_w, tag_h, 4.0f, 0.0f, 0.0f, 0.0f, 0.75f, 1.0f, win_w, win_h);
-        draw_ui_text(idx_buf, card_x + 9.0f, card_y + 3.0f, 11.0f, 0.0f, 0.90f, 1.0f, 0.95f, 1.0f, win_w, win_h);
-
-        // Thumbnail Bottom-Right DURATION BADGE (توقيت / مدة الفيديو)
-        std::string dur_str = items[i].duration_str.empty() ? "00:00" : items[i].duration_str;
-        float dur_w = get_text_width(dur_str, 11.0f) + 12.0f;
-        float dur_h = 18.0f;
-        float dur_x = card_x + card_w - dur_w - 6.0f;
-        float dur_y = card_y + thumb_h - dur_h - 6.0f;
-        draw_ui_rounded_rect(dur_x, dur_y, dur_w, dur_h, 4.0f, 0.0f, 0.0f, 0.0f, 0.85f, 1.0f, win_w, win_h);
-        draw_ui_text(dur_str, dur_x + 6.0f, dur_y + 3.0f, 11.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-
-        // Hover Play Overlay in Center of Thumbnail
-        if (card_hover) {
-            float play_ovl_sz = 38.0f;
-            float ovl_x = card_x + (card_w - play_ovl_sz) / 2.0f;
-            float ovl_y = card_y + (thumb_h - play_ovl_sz) / 2.0f;
-            draw_ui_circle(ovl_x + play_ovl_sz / 2.0f, ovl_y + play_ovl_sz / 2.0f, 22.0f, 0.0f, 0.85f, 1.0f, 0.90f, 1.0f, win_w, win_h);
-            draw_ui_icon(tex_icon_play, ovl_x + 2.0f, ovl_y + 2.0f, play_ovl_sz - 4.0f, play_ovl_sz - 4.0f, 0.02f, 0.05f, 0.10f, 1.0f, 1.0f, win_w, win_h);
-        }
-
-        // Title and details in bottom part of card
-        std::string fname = items[i].filename;
-        float avail_title_w = card_w - 16.0f;
-        if (get_text_width(fname, 13.5f) > avail_title_w && fname.length() > 6) {
-            while (fname.length() > 4 && get_text_width(fname + "...", 13.5f) > avail_title_w) {
-                fname.pop_back();
+            if (card_y + geom.card_h < geom.grid_top || card_y > static_cast<float>(win_h) + 20.0f) {
+                continue;
             }
-            fname += "...";
-        }
-        float title_y = card_y + thumb_h + 8.0f;
-        if (card_hover) {
-            draw_ui_text(fname, card_x + 8.0f, title_y, 13.5f, 0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-        } else {
-            draw_ui_text(fname, card_x + 8.0f, title_y, 13.5f, 1.0f, 1.0f, 1.0f, 0.95f, 1.0f, win_w, win_h);
+
+            bool card_hover = (!is_dragging_scrollbar &&
+                               mouse_x >= card_x && mouse_x <= card_x + geom.card_w &&
+                               mouse_y >= std::max(geom.grid_top, card_y) && mouse_y <= std::min(static_cast<float>(win_h), card_y + geom.card_h));
+
+            // Card Outer Border and Background Surface (consistent subtle border without any glowing lines)
+            draw_ui_rounded_rect(card_x - 1.0f, card_y - 1.0f, geom.card_w + 2.0f, geom.card_h + 2.0f, 13.0f, 0.14f, 0.18f, 0.26f, 0.80f, 1.0f, win_w, win_h);
+            draw_ui_rounded_rect(card_x, card_y, geom.card_w, geom.card_h, 12.0f, 0.06f, 0.08f, 0.12f, 0.96f, 1.0f, win_w, win_h);
+
+            // Inner Thumbnail Placement
+            float thumb_x = card_x + geom.inner_pad;
+            float thumb_y = card_y + geom.inner_pad;
+
+            // Dark base underneath thumbnail
+            draw_ui_rounded_rect(thumb_x, thumb_y, geom.thumb_w, geom.thumb_h, thumb_radius, 0.03f, 0.04f, 0.07f, 1.0f, 1.0f, win_w, win_h);
+
+            if (items[i].thumb_tex != 0) {
+                draw_ui_rounded_icon(items[i].thumb_tex, thumb_x, thumb_y, geom.thumb_w, geom.thumb_h, thumb_radius, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+            } else {
+                float ph_icon_sz = 34.0f;
+                float ph_x = std::round(thumb_x + geom.thumb_w / 2.0f - (72.0f / 128.0f) * ph_icon_sz);
+                float ph_y = std::round(thumb_y + (geom.thumb_h - ph_icon_sz) / 2.0f);
+                draw_ui_icon(tex_icon_play, ph_x, ph_y, ph_icon_sz, ph_icon_sz, 0.0f, 0.75f, 1.0f, 0.40f, 1.0f, win_w, win_h);
+            }
+
+            // Thumbnail Top-Left Index Tag
+            char idx_buf[16];
+            snprintf(idx_buf, sizeof(idx_buf), "#%02d", static_cast<int>(i) + 1);
+            float tag_txt_w = get_text_width(idx_buf, 11.0f);
+            float tag_w = tag_txt_w + 12.0f;
+            float tag_h = 19.0f;
+            float tag_x = thumb_x + 8.0f;
+            float tag_y = thumb_y + 8.0f;
+            draw_ui_rounded_rect(tag_x, tag_y, tag_w, tag_h, 5.0f, 0.02f, 0.03f, 0.06f, 0.75f, 1.0f, win_w, win_h);
+            draw_ui_text(idx_buf, tag_x + 6.0f, tag_y + 4.0f, 11.0f, 0.0f, 0.85f, 1.0f, 0.90f, 1.0f, win_w, win_h);
+
+            // Thumbnail Bottom-Right DURATION BADGE
+            std::string dur_str = items[i].duration_str.empty() ? "00:00" : items[i].duration_str;
+            float dur_txt_w = get_text_width(dur_str, 11.5f);
+            float dur_w = dur_txt_w + 14.0f;
+            float dur_h = 20.0f;
+            float dur_x = thumb_x + geom.thumb_w - dur_w - 8.0f;
+            float dur_y = thumb_y + geom.thumb_h - dur_h - 8.0f;
+            draw_ui_rounded_rect(dur_x, dur_y, dur_w, dur_h, 5.0f, 0.02f, 0.03f, 0.06f, 0.85f, 1.0f, win_w, win_h);
+            draw_ui_text(dur_str, dur_x + 7.0f, dur_y + 4.5f, 11.5f, 1.0f, 1.0f, 1.0f, 0.98f, 1.0f, win_w, win_h);
+
+            // Hover Play Overlay in Center of Thumbnail
+            if (card_hover) {
+                draw_ui_rounded_rect(thumb_x, thumb_y, geom.thumb_w, geom.thumb_h, thumb_radius, 0.0f, 0.0f, 0.0f, 0.35f, 1.0f, win_w, win_h);
+                // Center circle in the exact geometric center of thumbnail
+                float center_x = thumb_x + geom.thumb_w / 2.0f;
+                float center_y = thumb_y + geom.thumb_h / 2.0f;
+                float play_btn_r = 22.0f;
+                draw_ui_circle(center_x, center_y, play_btn_r, 0.0f, 0.82f, 1.0f, 0.95f, 1.0f, win_w, win_h);
+
+                // Dead-center play triangle icon inside the circle (optically balanced: 15px margins on both left and right)
+                float play_icon_sz = 28.0f;
+                float icon_x = std::round(center_x + 1.2f - (72.0f / 128.0f) * play_icon_sz);
+                float icon_y = std::round(center_y - play_icon_sz * 0.5f);
+                draw_ui_icon(tex_icon_play, icon_x, icon_y, play_icon_sz, play_icon_sz, 0.02f, 0.05f, 0.10f, 1.0f, 1.0f, win_w, win_h);
+            }
+
+            // Title in bottom part of card
+            float avail_title_w = geom.card_w - 24.0f;
+            std::string fname = items[i].filename;
+            if (get_text_width(fname, 14.0f) > avail_title_w && fname.length() > 6) {
+                while (fname.length() > 4 && get_text_width(fname + "...", 14.0f) > avail_title_w) {
+                    fname.pop_back();
+                }
+                fname += "...";
+            }
+            float title_y = thumb_y + geom.thumb_h + 10.0f;
+            if (card_hover) {
+                draw_ui_text(fname, card_x + 12.0f, title_y, 14.0f, 0.0f, 0.88f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+            } else {
+                draw_ui_text(fname, card_x + 12.0f, title_y, 14.0f, 0.95f, 0.96f, 0.98f, 0.95f, 1.0f, win_w, win_h);
+            }
+
+            // Unified Metadata Row: Folder • Size
+            float meta_y = title_y + 23.0f;
+            float cur_meta_x = card_x + 12.0f;
+
+            if (!items[i].folder_name.empty()) {
+                std::string fld = items[i].folder_name;
+                float size_w = get_text_width(items[i].size_str, 11.5f);
+                float max_fld_w = avail_title_w - size_w - 24.0f;
+                if (max_fld_w < 40.0f) max_fld_w = 40.0f;
+                if (get_text_width(fld, 11.5f) > max_fld_w && fld.length() > 4) {
+                    while (fld.length() > 3 && get_text_width(fld + "...", 11.5f) > max_fld_w) {
+                        fld.pop_back();
+                    }
+                    fld += "...";
+                }
+                draw_ui_text(fld, cur_meta_x, meta_y, 11.5f, 0.0f, 0.75f, 0.92f, 0.85f, 1.0f, win_w, win_h);
+                cur_meta_x += get_text_width(fld, 11.5f) + 8.0f;
+
+                // Separator Dot
+                draw_ui_circle(cur_meta_x + 2.0f, meta_y + 6.0f, 2.0f, 0.40f, 0.48f, 0.58f, 0.70f, 1.0f, win_w, win_h);
+                cur_meta_x += 12.0f;
+            }
+
+            draw_ui_text(items[i].size_str, cur_meta_x, meta_y, 11.5f, 0.60f, 0.68f, 0.78f, 0.85f, 1.0f, win_w, win_h);
         }
 
-        // Subtitle text (Size & Format)
-        std::string sub_info = items[i].size_str;
-        draw_ui_text(sub_info, card_x + 8.0f, title_y + 20.0f, 11.0f, 0.60f, 0.70f, 0.80f, 0.75f, 1.0f, win_w, win_h);
+        glDisable(GL_SCISSOR_TEST);
+
+        // Right-Side Smooth Scrollbar
+        if (geom.max_scroll_y > 0.0f) {
+            bool sbar_hover = (mouse_x >= geom.sbar_x - 6.0f && mouse_x <= static_cast<double>(win_w) &&
+                               mouse_y >= geom.sbar_track_y && mouse_y <= geom.sbar_track_y + geom.sbar_track_h);
+            bool thumb_hover = (mouse_x >= geom.sbar_x - 6.0f && mouse_x <= static_cast<double>(win_w) &&
+                                mouse_y >= geom.thumb_y_bar && mouse_y <= geom.thumb_y_bar + geom.thumb_h_bar);
+
+            // Scrollbar Track
+            draw_ui_rounded_rect(geom.sbar_x, geom.sbar_track_y, geom.sbar_w, geom.sbar_track_h,
+                                 geom.sbar_w * 0.5f, 0.08f, 0.11f, 0.16f, 0.35f, 1.0f, win_w, win_h);
+
+            // Scrollbar Thumb (constant sleek appearance, does not light up on hover)
+            float bar_radius = geom.sbar_w * 0.5f;
+            draw_ui_rounded_rect(geom.sbar_x, geom.thumb_y_bar, geom.sbar_w, geom.thumb_h_bar,
+                                 bar_radius, 0.26f, 0.32f, 0.42f, 0.65f, 1.0f, win_w, win_h);
+        }
     }
+
+    // Top Header Bar
+    draw_ui_rect(0, geom.header_y, win_w, geom.header_h, 0.05f, 0.07f, 0.12f, 0.98f, 1.0f, win_w, win_h);
+    draw_ui_rect(0, geom.header_y + geom.header_h - 1.0f, win_w, 1.0f, 0.14f, 0.18f, 0.26f, 0.70f, 1.0f, win_w, win_h);
+
+    // Folder Name Title
+    std::string folder_display = "";
+    if (folder_path == "ALL_VIDEOS" || folder_path.empty()) {
+        folder_display = "VMP";
+    } else {
+        folder_display = "FOLDER: " + folder_path;
+        if (folder_display.length() > 38) {
+            folder_display = "FOLDER: ..." + folder_path.substr(folder_path.length() - 32);
+        }
+    }
+    float title_font_sz = (folder_display == "VMP") ? 16.0f : 15.0f;
+    draw_ui_text(folder_display, 24.0f, geom.header_y + 18.0f, title_font_sz, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    float title_w = get_text_width(folder_display, title_font_sz);
+    std::string count_str = std::to_string(items.size()) + " Videos";
+    float cnt_txt_w = get_text_width(count_str, 11.5f);
+    float badge_w = cnt_txt_w + 16.0f;
+    float badge_x = 24.0f + title_w + 12.0f;
+    draw_ui_rounded_rect(badge_x, geom.header_y + 17.0f, badge_w, 22.0f, 11.0f, 0.10f, 0.15f, 0.24f, 0.90f, 1.0f, win_w, win_h);
+    draw_ui_text(count_str, badge_x + 8.0f, geom.header_y + 22.0f, 11.5f, 0.0f, 0.85f, 1.0f, 0.95f, 1.0f, win_w, win_h);
+
+    // "SELECT FOLDER" Button on Top Right (keeps clean dark color without lighting up)
+    float chg_btn_w = 170.0f;
+    float chg_btn_h = 32.0f;
+    float chg_btn_x = win_w - chg_btn_w - 24.0f;
+    float chg_btn_y = geom.header_y + 12.0f;
+
+    std::string sel_txt = "SELECT FOLDER";
+    float sel_w = get_text_width(sel_txt, 13.5f);
+    float sel_x = chg_btn_x + (chg_btn_w - sel_w) / 2.0f;
+
+    draw_ui_rounded_rect(chg_btn_x - 1.0f, chg_btn_y - 1.0f, chg_btn_w + 2.0f, chg_btn_h + 2.0f, 17.0f, 0.18f, 0.24f, 0.35f, 0.60f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(chg_btn_x, chg_btn_y, chg_btn_w, chg_btn_h, 16.0f, 0.10f, 0.14f, 0.22f, 0.90f, 1.0f, win_w, win_h);
+    draw_ui_text(sel_txt, sel_x, chg_btn_y + 10.0f, 13.5f, 0.88f, 0.92f, 0.98f, 0.95f, 1.0f, win_w, win_h);
 }
 
 void ShaderRenderer::init_vlc_menus() {
@@ -1656,6 +1947,7 @@ void ShaderRenderer::init_vlc_menus() {
     media.title = "Media";
     media.items = {
         {"Open File...", "Ctrl+O", VlcMenuAction::MEDIA_OPEN_FILE},
+        {"Open Network Stream...", "Ctrl+N", VlcMenuAction::MEDIA_OPEN_URL},
         {"Open Folder...", "O", VlcMenuAction::MEDIA_OPEN_FOLDER},
         {"Quit Application", "Esc", VlcMenuAction::MEDIA_QUIT}
     };
@@ -1714,41 +2006,50 @@ void ShaderRenderer::init_vlc_menus() {
 
 void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, double mouse_y,
                                          int active_menu_idx, float menu_alpha) {
-    (void)mouse_x;
-    (void)mouse_y;
     if (win_w <= 0 || win_h <= 0 || menu_alpha <= 0.01f) return;
     init_vlc_menus();
 
     float menu_h = 26.0f;
-    float font_sz = 12.5f;
+    float font_sz = 13.0f;
 
-    // VLC Menu Bar dark background (#21232a)
-    draw_ui_rect(0, 0, static_cast<float>(win_w), menu_h, 0.13f, 0.14f, 0.17f, 1.0f, menu_alpha, win_w, win_h);
-    // Subtle 1px bottom border line (#18191f)
-    draw_ui_rect(0, menu_h - 1.0f, static_cast<float>(win_w), 1.0f, 0.09f, 0.10f, 0.12f, 1.0f, menu_alpha, win_w, win_h);
+    // VLC Menu Bar dark background: exact same color as Kali Linux window titlebar (#23252e / RGB 35, 37, 46)
+    // Seamlessly merged with the window title as if they are one, exactly like in VLC
+    draw_ui_rect(0, 0, static_cast<float>(win_w), menu_h, 0.137f, 0.145f, 0.180f, 1.0f, menu_alpha, win_w, win_h);
+    // Subtle bottom border line (#1a1b22) before the video viewport
+    draw_ui_rect(0, menu_h - 1.0f, static_cast<float>(win_w), 1.0f, 0.10f, 0.11f, 0.14f, 0.75f, menu_alpha, win_w, win_h);
 
+    float text_y = 7.0f;
     float cur_x = 8.0f;
+
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
         auto& cat = vlc_menus[i];
         float text_w = get_text_width(cat.title, font_sz);
         cat.x = cur_x;
-        cat.width = text_w + 14.0f;
+        cat.width = std::round(text_w + 16.0f);
 
         bool is_active = (static_cast<int>(i) == active_menu_idx);
+        bool is_hovered = (mouse_x >= cat.x && mouse_x < cat.x + cat.width &&
+                           mouse_y >= 0.0 && mouse_y < menu_h);
 
         if (is_active) {
             // VLC active menu item highlight (when clicked / open)
             draw_ui_rounded_rect(cat.x, 2.0f, cat.width, menu_h - 4.0f, 3.0f, 
-                                 0.0f, 0.45f, 0.85f, 0.50f, menu_alpha, win_w, win_h);
-            draw_ui_text(cat.title, cat.x + 7.0f, 4.5f, font_sz, 
+                                 0.0f, 0.45f, 0.85f, 0.65f, menu_alpha, win_w, win_h);
+            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
+                         1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
+        } else if (is_hovered) {
+            // Interactive hover highlight like real native desktop menus
+            draw_ui_rounded_rect(cat.x, 2.0f, cat.width, menu_h - 4.0f, 3.0f, 
+                                 1.0f, 1.0f, 1.0f, 0.12f, menu_alpha, win_w, win_h);
+            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
                          1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
         } else {
-            // Normal state: No halo or box on hover, purely clean like VLC
-            draw_ui_text(cat.title, cat.x + 7.0f, 4.5f, font_sz, 
-                         0.90f, 0.92f, 0.94f, 0.95f, menu_alpha, win_w, win_h);
+            // Normal state: clean, high-contrast readable text
+            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
+                         0.92f, 0.94f, 0.96f, 0.95f, menu_alpha, win_w, win_h);
         }
 
-        cur_x += cat.width + 2.0f;
+        cur_x += cat.width + 1.0f;
     }
 }
 
@@ -1781,6 +2082,7 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
     for (size_t i = 0; i < cat.items.size(); ++i) {
         const auto& item = cat.items[i];
         float it_y = drop_y + 4.0f + static_cast<float>(i) * item_h;
+        float item_text_y = it_y + 7.0f;
 
         bool it_hover = (mouse_x >= drop_x + 2.0f && mouse_x <= drop_x + card_w - 2.0f &&
                          mouse_y >= it_y && mouse_y < it_y + item_h);
@@ -1788,18 +2090,18 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
         if (it_hover) {
             draw_ui_rounded_rect(drop_x + 2.0f, it_y, card_w - 4.0f, item_h, 3.0f, 
                                  0.0f, 0.42f, 0.80f, 0.75f, 1.0f, win_w, win_h);
-            draw_ui_text(item.label, drop_x + 12.0f, it_y + 5.0f, 12.0f, 
+            draw_ui_text(item.label, drop_x + 12.0f, item_text_y, 13.0f, 
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(item.label, drop_x + 12.0f, it_y + 5.0f, 12.0f, 
-                         0.90f, 0.92f, 0.95f, 0.95f, 1.0f, win_w, win_h);
+            draw_ui_text(item.label, drop_x + 12.0f, item_text_y, 13.0f, 
+                         0.92f, 0.94f, 0.96f, 0.95f, 1.0f, win_w, win_h);
         }
 
         if (!item.shortcut.empty()) {
-            float sc_w = get_text_width(item.shortcut, 11.0f);
+            float sc_w = get_text_width(item.shortcut, 12.0f);
             float sc_x = drop_x + card_w - sc_w - 12.0f;
-            draw_ui_text(item.shortcut, sc_x, it_y + 6.0f, 11.0f, 
-                         0.55f, 0.62f, 0.72f, 0.85f, 1.0f, win_w, win_h);
+            draw_ui_text(item.shortcut, sc_x, item_text_y, 12.0f, 
+                         0.60f, 0.66f, 0.75f, 0.90f, 1.0f, win_w, win_h);
         }
     }
 }
@@ -1895,18 +2197,19 @@ void ShaderRenderer::render_vlc_context_menu(int win_w, int win_h, double mouse_
                          mouse_y >= it_y && mouse_y < it_y + item_h);
         bool is_sub_active = (static_cast<int>(i) == active_submenu_idx);
 
+        float item_text_y = it_y + 7.0f;
         if (it_hover || is_sub_active) {
             draw_ui_rounded_rect(root_x + 2.0f, it_y, card_w - 4.0f, item_h, 3.0f,
                                  0.0f, 0.42f, 0.80f, 0.75f, 1.0f, win_w, win_h);
-            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, it_y + 5.0f, 12.0f,
+            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, item_text_y, 13.0f,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root_x + card_w - 16.0f, it_y + 5.0f, 12.0f,
+            draw_ui_text(">", root_x + card_w - 16.0f, item_text_y, 13.0f,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, it_y + 5.0f, 12.0f,
-                         0.90f, 0.92f, 0.95f, 0.95f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root_x + card_w - 16.0f, it_y + 5.0f, 12.0f,
-                         0.55f, 0.62f, 0.72f, 0.85f, 1.0f, win_w, win_h);
+            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, item_text_y, 13.0f,
+                         0.92f, 0.94f, 0.96f, 0.95f, 1.0f, win_w, win_h);
+            draw_ui_text(">", root_x + card_w - 16.0f, item_text_y, 13.0f,
+                         0.60f, 0.66f, 0.75f, 0.85f, 1.0f, win_w, win_h);
         }
     }
 
@@ -1976,3 +2279,807 @@ bool ShaderRenderer::is_mouse_inside_context_menu(int win_w, int win_h, double m
 
     return false;
 }
+
+void ShaderRenderer::render_about_dialog(int win_w, int win_h, double mouse_x, double mouse_y) {
+    if (win_w <= 0 || win_h <= 0) return;
+
+    // Translucent dark backdrop overlay
+    draw_ui_rect(0.0f, 0.0f, static_cast<float>(win_w), static_cast<float>(win_h), 0.0f, 0.0f, 0.0f, 0.72f, 1.0f, win_w, win_h);
+
+    float card_w = std::min(static_cast<float>(win_w) - 30.0f, 600.0f);
+    float card_h = std::min(static_cast<float>(win_h) - 30.0f, 316.0f);
+    float card_x = (static_cast<float>(win_w) - card_w) / 2.0f;
+    float card_y = (static_cast<float>(win_h) - card_h) / 2.0f;
+
+    // Main card body (no outer border)
+    draw_ui_rounded_rect(card_x, card_y, card_w, card_h, 12.0f, 0.08f, 0.10f, 0.14f, 0.98f, 1.0f, win_w, win_h);
+
+    // Header bar (38px height)
+    draw_ui_rounded_rect(card_x, card_y, card_w, 38.0f, 12.0f, 0.13f, 0.16f, 0.22f, 0.98f, 1.0f, win_w, win_h);
+    draw_ui_rect(card_x, card_y + 26.0f, card_w, 12.0f, 0.13f, 0.16f, 0.22f, 0.98f, 1.0f, win_w, win_h);
+    draw_ui_rect(card_x, card_y + 38.0f, card_w, 1.0f, 0.20f, 0.25f, 0.35f, 0.85f, 1.0f, win_w, win_h);
+
+    // Header Title (no indicator dot)
+    draw_ui_text("About VMP", card_x + 24.0f, card_y + 13.0f, 14.0f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+
+    // Close button [X] at top-right
+    float close_sz = 24.0f;
+    float close_x = card_x + card_w - close_sz - 8.0f;
+    float close_y = card_y + 7.0f;
+    bool close_hover = (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz);
+    if (close_hover) {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 5.0f, 0.85f, 0.22f, 0.28f, 0.90f, 1.0f, win_w, win_h);
+        float x_w = get_text_width("X", 11.0f);
+        draw_ui_text("X", close_x + (close_sz - x_w) / 2.0f, close_y + 7.0f, 11.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 5.0f, 0.20f, 0.24f, 0.32f, 0.60f, 1.0f, win_w, win_h);
+        float x_w = get_text_width("X", 11.0f);
+        draw_ui_text("X", close_x + (close_sz - x_w) / 2.0f, close_y + 7.0f, 11.0f, 0.70f, 0.75f, 0.85f, 0.90f, 1.0f, win_w, win_h);
+    }
+
+    // Logo & Header area
+    float hero_y = card_y + 50.0f;
+    float logo_sz = 44.0f;
+    float logo_x = card_x + 24.0f;
+    if (tex_icon_app) {
+        draw_ui_icon(tex_icon_app, logo_x - 2.0f, hero_y - 2.0f, logo_sz + 4.0f, logo_sz + 4.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    }
+
+    float hero_tx = logo_x + logo_sz + 16.0f;
+    float title_sz = 20.0f;
+    float title_y = hero_y + (logo_sz - title_sz) * 0.5f;
+    draw_ui_text("VMP", hero_tx, title_y, title_sz, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+
+    float vmp_w = get_text_width("VMP", title_sz);
+    float ver_sz = 11.0f;
+    float ver_w = get_text_width(VMP_VERSION_STRING, ver_sz);
+    float badge_w = ver_w + 18.0f;
+    float badge_h = 20.0f;
+    float badge_x = hero_tx + vmp_w + 10.0f;
+    float badge_y = hero_y + (logo_sz - badge_h) * 0.5f;
+    draw_ui_rounded_rect(badge_x, badge_y, badge_w, badge_h, badge_h * 0.5f, 0.0f, 0.65f, 0.95f, 0.25f, 1.0f, win_w, win_h);
+    draw_ui_text(VMP_VERSION_STRING, badge_x + (badge_w - ver_w) * 0.5f, badge_y + 5.0f, ver_sz, 0.0f, 0.88f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+
+    // Separator line
+    draw_ui_rect(card_x + 24.0f, card_y + 110.0f, card_w - 48.0f, 1.0f, 0.16f, 0.20f, 0.28f, 0.80f, 1.0f, win_w, win_h);
+
+    // Metadata rows
+    float label_x = card_x + 24.0f;
+    float val_x = card_x + 115.0f;
+    float row_start_y = card_y + 122.0f;
+    float row_gap = 25.0f;
+
+    // Row 0: Developer
+    draw_ui_text("Developer:", label_x, row_start_y, 12.5f, 0.55f, 0.65f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("Hamza Bellouch (@hamzabellouch)", val_x, row_start_y, 12.5f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+
+    // Row 1: Contact
+    draw_ui_text("Contact:", label_x, row_start_y + row_gap, 12.5f, 0.55f, 0.65f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("hamzabellouchcontact@gmail.com", val_x, row_start_y + row_gap, 12.5f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+
+    // Row 2: GitHub
+    draw_ui_text("GitHub:", label_x, row_start_y + row_gap * 2, 12.5f, 0.55f, 0.65f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("https://github.com/hamzabellouch/vmp", val_x, row_start_y + row_gap * 2, 12.5f, 0.0f, 0.82f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+
+    // Row 3: Engine
+    draw_ui_text("Architecture:", label_x, row_start_y + row_gap * 3, 12.5f, 0.55f, 0.65f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("C++, Modern OpenGL 3.3 Core, Hardware Acceleration", val_x, row_start_y + row_gap * 3, 12.5f, 0.85f, 0.88f, 0.92f, 1.0f, 1.0f, win_w, win_h);
+
+    // Row 4: Playback
+    draw_ui_text("Playback:", label_x, row_start_y + row_gap * 4, 12.5f, 0.55f, 0.65f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("4K / 8K / 16K, Microsecond A/V Sync, Zero Frame Drops", val_x, row_start_y + row_gap * 4, 12.5f, 0.85f, 0.88f, 0.92f, 1.0f, 1.0f, win_w, win_h);
+
+    // Bottom separator
+    draw_ui_rect(card_x + 24.0f, card_y + card_h - 58.0f, card_w - 48.0f, 1.0f, 0.16f, 0.20f, 0.28f, 0.80f, 1.0f, win_w, win_h);
+
+    // Bottom buttons (capsule shape, right-aligned side by side)
+    float cl_w = 90.0f;
+    float cl_h = 34.0f;
+    float cl_x = card_x + card_w - cl_w - 24.0f;
+    float cl_y = card_y + card_h - 46.0f;
+    float cl_r = cl_h * 0.5f;
+    bool cl_hover = (mouse_x >= cl_x && mouse_x <= cl_x + cl_w && mouse_y >= cl_y && mouse_y <= cl_y + cl_h);
+
+    if (cl_hover) {
+        draw_ui_rounded_rect(cl_x, cl_y, cl_w, cl_h, cl_r, 0.35f, 0.40f, 0.48f, 0.95f, 1.0f, win_w, win_h);
+        float tw = get_text_width("Close", 13.0f);
+        draw_ui_text("Close", cl_x + (cl_w - tw) / 2.0f, cl_y + 11.0f, 13.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(cl_x, cl_y, cl_w, cl_h, cl_r, 0.20f, 0.24f, 0.32f, 0.80f, 1.0f, win_w, win_h);
+        float tw = get_text_width("Close", 13.0f);
+        draw_ui_text("Close", cl_x + (cl_w - tw) / 2.0f, cl_y + 11.0f, 13.0f, 0.85f, 0.88f, 0.92f, 1.0f, 1.0f, win_w, win_h);
+    }
+
+    float gh_w = 166.0f;
+    float gh_h = 34.0f;
+    float gh_x = cl_x - gh_w - 12.0f;
+    float gh_y = cl_y;
+    float gh_r = gh_h * 0.5f;
+    bool gh_hover = (mouse_x >= gh_x && mouse_x <= gh_x + gh_w && mouse_y >= gh_y && mouse_y <= gh_y + gh_h);
+
+    if (gh_hover) {
+        draw_ui_rounded_rect(gh_x, gh_y, gh_w, gh_h, gh_r, 0.0f, 0.78f, 1.0f, 0.95f, 1.0f, win_w, win_h);
+        float tw = get_text_width("GitHub Repository", 12.0f);
+        draw_ui_text("GitHub Repository", gh_x + (gh_w - tw) / 2.0f, gh_y + 11.0f, 12.0f, 0.02f, 0.06f, 0.12f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(gh_x, gh_y, gh_w, gh_h, gh_r, 0.0f, 0.55f, 0.85f, 0.25f, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(gh_x + 1.0f, gh_y + 1.0f, gh_w - 2.0f, gh_h - 2.0f, gh_r - 1.0f, 0.10f, 0.14f, 0.20f, 0.95f, 1.0f, win_w, win_h);
+        float tw = get_text_width("GitHub Repository", 12.0f);
+        draw_ui_text("GitHub Repository", gh_x + (gh_w - tw) / 2.0f, gh_y + 11.0f, 12.0f, 0.0f, 0.85f, 1.0f, 0.95f, 1.0f, win_w, win_h);
+    }
+}
+
+int ShaderRenderer::hit_test_about_dialog(int win_w, int win_h, double mouse_x, double mouse_y) {
+    if (win_w <= 0 || win_h <= 0) return 0;
+
+    float card_w = std::min(static_cast<float>(win_w) - 30.0f, 600.0f);
+    float card_h = std::min(static_cast<float>(win_h) - 30.0f, 316.0f);
+    float card_x = (static_cast<float>(win_w) - card_w) / 2.0f;
+    float card_y = (static_cast<float>(win_h) - card_h) / 2.0f;
+
+    // Check Close [X] button at top-right
+    float close_sz = 24.0f;
+    float close_x = card_x + card_w - close_sz - 8.0f;
+    float close_y = card_y + 7.0f;
+    if (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz) {
+        return 1; // Close
+    }
+
+    // Check [Close] button at bottom-right
+    float cl_w = 90.0f;
+    float cl_h = 34.0f;
+    float cl_x = card_x + card_w - cl_w - 24.0f;
+    float cl_y = card_y + card_h - 46.0f;
+    if (mouse_x >= cl_x && mouse_x <= cl_x + cl_w && mouse_y >= cl_y && mouse_y <= cl_y + cl_h) {
+        return 1; // Close
+    }
+
+    // Check [GitHub Repository] button next to Close
+    float gh_w = 166.0f;
+    float gh_h = 34.0f;
+    float gh_x = cl_x - gh_w - 12.0f;
+    float gh_y = cl_y;
+    if (mouse_x >= gh_x && mouse_x <= gh_x + gh_w && mouse_y >= gh_y && mouse_y <= gh_y + gh_h) {
+        return 2; // GitHub
+    }
+
+    // Check GitHub link row
+    float val_x = card_x + 115.0f;
+    float row_start_y = card_y + 122.0f;
+    float row_gap = 25.0f;
+    float link_y = row_start_y + row_gap * 2;
+    if (mouse_x >= val_x && mouse_x <= val_x + 320.0f && mouse_y >= link_y - 2.0f && mouse_y <= link_y + 18.0f) {
+        return 2; // GitHub
+    }
+
+    // Inside card area
+    if (mouse_x >= card_x && mouse_x <= card_x + card_w && mouse_y >= card_y && mouse_y <= card_y + card_h) {
+        return 0; // Inside dialog
+    }
+
+    // Outside card (backdrop)
+    return -1; // Dismiss
+}
+
+void ShaderRenderer::render_network_dialog(int win_w, int win_h, double mouse_x, double mouse_y,
+                                          const std::string& input_url, bool is_input_focused,
+                                          bool show_more_options, double time_now) {
+    if (win_w <= 0 || win_h <= 0) return;
+
+    // Translucent dark backdrop overlay
+    draw_ui_rect(0.0f, 0.0f, static_cast<float>(win_w), static_cast<float>(win_h), 0.0f, 0.0f, 0.0f, 0.72f, 1.0f, win_w, win_h);
+
+    float card_w = std::min(static_cast<float>(win_w) - 30.0f, 620.0f);
+    float card_h = std::min(static_cast<float>(win_h) - 30.0f, 410.0f);
+    float card_x = (static_cast<float>(win_w) - card_w) / 2.0f;
+    float card_y = (static_cast<float>(win_h) - card_h) / 2.0f;
+
+    // Card outer border & body
+    draw_ui_rounded_rect(card_x - 1.5f, card_y - 1.5f, card_w + 3.0f, card_h + 3.0f, 9.0f, 0.22f, 0.26f, 0.35f, 0.85f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(card_x, card_y, card_w, card_h, 8.0f, 0.11f, 0.13f, 0.17f, 0.99f, 1.0f, win_w, win_h);
+
+    // Titlebar (36px height)
+    draw_ui_rounded_rect(card_x, card_y, card_w, 36.0f, 8.0f, 0.14f, 0.17f, 0.23f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_rect(card_x, card_y + 24.0f, card_w, 12.0f, 0.14f, 0.17f, 0.23f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_rect(card_x, card_y + 36.0f, card_w, 1.0f, 0.20f, 0.24f, 0.32f, 0.80f, 1.0f, win_w, win_h);
+
+    // VLC Cone / Media orange accent dot & Title
+    draw_ui_circle(card_x + 20.0f, card_y + 18.0f, 4.0f, 1.0f, 0.52f, 0.05f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("Open Network Stream / Playlist", card_x + 32.0f, card_y + 11.0f, 13.5f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+
+    // Close button [X] at top-right
+    float close_sz = 22.0f;
+    float close_x = card_x + card_w - close_sz - 8.0f;
+    float close_y = card_y + 7.0f;
+    bool close_hover = (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz);
+    if (close_hover) {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 5.0f, 0.85f, 0.22f, 0.28f, 0.90f, 1.0f, win_w, win_h);
+        float x_w = get_text_width("X", 10.5f);
+        draw_ui_text("X", close_x + (close_sz - x_w) / 2.0f, close_y + 6.0f, 10.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 5.0f, 0.20f, 0.24f, 0.32f, 0.60f, 1.0f, win_w, win_h);
+        float x_w = get_text_width("X", 10.5f);
+        draw_ui_text("X", close_x + (close_sz - x_w) / 2.0f, close_y + 6.0f, 10.5f, 0.70f, 0.75f, 0.85f, 0.90f, 1.0f, win_w, win_h);
+    }
+
+    // Content: Group Box "Network Protocol & Playlists" (Clean & Direct)
+    float pad = 18.0f;
+    float group_x = card_x + pad;
+    float group_w = card_w - pad * 2.0f;
+    float group_y = card_y + 48.0f;
+    float group_h = 295.0f;
+
+    // Group box border & body
+    draw_ui_rounded_rect(group_x - 1.0f, group_y - 1.0f, group_w + 2.0f, group_h + 2.0f, 7.0f, 0.20f, 0.25f, 0.33f, 0.75f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(group_x, group_y, group_w, group_h, 6.0f, 0.08f, 0.10f, 0.14f, 0.98f, 1.0f, win_w, win_h);
+
+    // Group Title Header
+    draw_ui_circle(group_x + 16.0f, group_y + 18.0f, 3.0f, 0.0f, 0.80f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text("Network Protocol & Playlists", group_x + 25.0f, group_y + 11.0f, 12.5f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_rect(group_x + 12.0f, group_y + 32.0f, group_w - 24.0f, 1.0f, 0.18f, 0.22f, 0.29f, 0.75f, 1.0f, win_w, win_h);
+
+    // Subtitle
+    draw_ui_text("Please enter a network URL or playlist (.m3u, .m3u8, rtsp, http):", group_x + 16.0f, group_y + 44.0f, 12.0f, 0.78f, 0.82f, 0.88f, 1.0f, 1.0f, win_w, win_h);
+
+    // URL Input Field
+    float in_x = group_x + 16.0f;
+    float in_y = group_y + 66.0f;
+    float in_w = group_w - 32.0f;
+    float in_h = 32.0f;
+
+    if (is_input_focused) {
+        draw_ui_rounded_rect(in_x - 1.5f, in_y - 1.5f, in_w + 3.0f, in_h + 3.0f, 5.0f, 0.20f, 0.58f, 0.98f, 0.85f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(in_x - 1.0f, in_y - 1.0f, in_w + 2.0f, in_h + 2.0f, 5.0f, 0.22f, 0.26f, 0.35f, 0.85f, 1.0f, win_w, win_h);
+    }
+    draw_ui_rounded_rect(in_x, in_y, in_w, in_h, 4.0f, 0.05f, 0.07f, 0.10f, 1.0f, 1.0f, win_w, win_h);
+
+    // Dropdown arrow at right of input box
+    float drop_w = 26.0f;
+    float drop_x = in_x + in_w - drop_w;
+    draw_ui_rect(drop_x, in_y + 4.0f, 1.0f, in_h - 8.0f, 0.20f, 0.24f, 0.32f, 0.80f, 1.0f, win_w, win_h);
+    draw_ui_text("v", drop_x + 9.0f, in_y + 9.0f, 9.5f, 0.65f, 0.70f, 0.78f, 1.0f, 1.0f, win_w, win_h);
+
+    // Display URL text inside input
+    float text_area_w = in_w - drop_w - 18.0f;
+    std::string disp_url = input_url;
+    while (!disp_url.empty() && get_text_width(disp_url, 12.0f) > text_area_w) {
+        disp_url.erase(0, 1);
+    }
+
+    if (!disp_url.empty()) {
+        draw_ui_text(disp_url, in_x + 10.0f, in_y + 8.0f, 12.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else if (!is_input_focused) {
+        draw_ui_text("e.g. https://iptv-org.github.io/iptv/index.m3u", in_x + 10.0f, in_y + 8.0f, 12.0f, 0.35f, 0.40f, 0.48f, 0.85f, 1.0f, win_w, win_h);
+    }
+
+    // Blinking cursor
+    if (is_input_focused) {
+        float cur_offset = disp_url.empty() ? 0.0f : get_text_width(disp_url, 12.0f);
+        float cursor_x = in_x + 10.0f + cur_offset;
+        bool cursor_visible = (static_cast<int>(time_now * 2.2) % 2 == 0);
+        if (cursor_visible) {
+            draw_ui_rect(cursor_x + 1.0f, in_y + 6.0f, 1.5f, in_h - 12.0f, 0.25f, 0.75f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        }
+    }
+
+    // Example URLs list (featuring IPTV M3U Playlist + VLC standard examples)
+    static const std::vector<std::string> examples = {
+        "https://iptv-org.github.io/iptv/index.m3u",
+        "http://www.example.com/stream.avi",
+        "rtp://@:1234",
+        "rtsp://server.example.org:8080/test.sdp",
+        "http://www.youtube.com/watch?v=gg64x"
+    };
+
+    float ex_y = in_y + in_h + 16.0f;
+    float ex_row_h = 24.0f;
+    for (size_t i = 0; i < examples.size(); i++) {
+        float row_y = ex_y + static_cast<float>(i) * ex_row_h;
+        bool row_hover = (mouse_x >= in_x && mouse_x <= in_x + in_w && mouse_y >= row_y - 2.0f && mouse_y <= row_y + ex_row_h - 2.0f);
+        if (row_hover) {
+            draw_ui_rounded_rect(in_x, row_y - 2.0f, in_w, ex_row_h, 4.0f, 0.16f, 0.22f, 0.32f, 0.60f, 1.0f, win_w, win_h);
+            draw_ui_circle(in_x + 10.0f, row_y + 9.0f, 2.5f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+            draw_ui_text(examples[i], in_x + 20.0f, row_y + 2.0f, 11.5f, 0.15f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        } else {
+            draw_ui_circle(in_x + 10.0f, row_y + 9.0f, 2.0f, 0.45f, 0.52f, 0.62f, 0.80f, 1.0f, win_w, win_h);
+            draw_ui_text(examples[i], in_x + 20.0f, row_y + 2.0f, 11.5f, 0.55f, 0.62f, 0.72f, 0.90f, 1.0f, win_w, win_h);
+        }
+    }
+
+    // Bottom Separator
+    float bot_sep_y = card_y + card_h - 48.0f;
+    draw_ui_rect(card_x + 14.0f, bot_sep_y, card_w - 28.0f, 1.0f, 0.18f, 0.22f, 0.29f, 0.80f, 1.0f, win_w, win_h);
+
+    // Checkbox: [ ] Show more options
+    float cb_x = card_x + 20.0f;
+    float cb_y = card_y + card_h - 35.0f;
+    float cb_sz = 14.0f;
+    bool cb_hover = (mouse_x >= cb_x && mouse_x <= cb_x + 160.0f && mouse_y >= cb_y - 4.0f && mouse_y <= cb_y + 18.0f);
+
+    draw_ui_rounded_rect(cb_x, cb_y, cb_sz, cb_sz, 3.0f, 0.07f, 0.09f, 0.13f, 1.0f, 1.0f, win_w, win_h);
+    if (cb_hover) {
+        draw_ui_rounded_rect(cb_x - 1.0f, cb_y - 1.0f, cb_sz + 2.0f, cb_sz + 2.0f, 3.0f, 0.0f, 0.80f, 1.0f, 0.85f, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(cb_x, cb_y, cb_sz, cb_sz, 2.5f, 0.07f, 0.09f, 0.13f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(cb_x - 1.0f, cb_y - 1.0f, cb_sz + 2.0f, cb_sz + 2.0f, 3.0f, 0.30f, 0.36f, 0.46f, 0.75f, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(cb_x, cb_y, cb_sz, cb_sz, 2.5f, 0.07f, 0.09f, 0.13f, 1.0f, 1.0f, win_w, win_h);
+    }
+    if (show_more_options) {
+        draw_ui_rounded_rect(cb_x + 3.0f, cb_y + 3.0f, cb_sz - 6.0f, cb_sz - 6.0f, 1.5f, 0.0f, 0.80f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    }
+    draw_ui_text("Show more options", cb_x + cb_sz + 8.0f, cb_y, 11.5f, cb_hover ? 0.95f : 0.72f, cb_hover ? 0.98f : 0.76f, cb_hover ? 1.0f : 0.84f, 1.0f, 1.0f, win_w, win_h);
+
+    // Cancel Button
+    float cancel_w = 80.0f;
+    float cancel_h = 30.0f;
+    float cancel_x = card_x + card_w - cancel_w - 20.0f;
+    float cancel_y = card_y + card_h - 39.0f;
+    bool cancel_hover = (mouse_x >= cancel_x && mouse_x <= cancel_x + cancel_w && mouse_y >= cancel_y && mouse_y <= cancel_y + cancel_h);
+
+    if (cancel_hover) {
+        draw_ui_rounded_rect(cancel_x, cancel_y, cancel_w, cancel_h, 5.0f, 0.28f, 0.34f, 0.42f, 0.95f, 1.0f, win_w, win_h);
+        float tw = get_text_width("Cancel", 12.0f);
+        draw_ui_text("Cancel", cancel_x + (cancel_w - tw) / 2.0f, cancel_y + 8.0f, 12.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(cancel_x - 1.0f, cancel_y - 1.0f, cancel_w + 2.0f, cancel_h + 2.0f, 5.5f, 0.24f, 0.28f, 0.36f, 0.75f, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(cancel_x, cancel_y, cancel_w, cancel_h, 5.0f, 0.16f, 0.19f, 0.25f, 0.90f, 1.0f, win_w, win_h);
+        float tw = get_text_width("Cancel", 12.0f);
+        draw_ui_text("Cancel", cancel_x + (cancel_w - tw) / 2.0f, cancel_y + 8.0f, 12.0f, 0.85f, 0.88f, 0.92f, 1.0f, 1.0f, win_w, win_h);
+    }
+
+    // Play [v] Button
+    float play_w = 92.0f;
+    float play_h = 30.0f;
+    float play_x = cancel_x - play_w - 10.0f;
+    float play_y = cancel_y;
+    bool play_hover = (mouse_x >= play_x && mouse_x <= play_x + play_w && mouse_y >= play_y && mouse_y <= play_y + play_h);
+
+    if (play_hover) {
+        draw_ui_rounded_rect(play_x, play_y, play_w, play_h, 5.0f, 1.0f, 0.55f, 0.05f, 0.95f, 1.0f, win_w, win_h);
+        draw_ui_rect(play_x + play_w - 22.0f, play_y + 5.0f, 1.0f, play_h - 10.0f, 1.0f, 1.0f, 1.0f, 0.35f, 1.0f, win_w, win_h);
+        draw_ui_text("Play", play_x + 14.0f, play_y + 8.0f, 12.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        draw_ui_text("v", play_x + play_w - 15.0f, play_y + 8.0f, 9.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(play_x - 1.0f, play_y - 1.0f, play_w + 2.0f, play_h + 2.0f, 5.5f, 1.0f, 0.55f, 0.05f, 0.50f, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(play_x, play_y, play_w, play_h, 5.0f, 0.16f, 0.20f, 0.28f, 0.95f, 1.0f, win_w, win_h);
+        draw_ui_rect(play_x + play_w - 22.0f, play_y + 5.0f, 1.0f, play_h - 10.0f, 0.30f, 0.40f, 0.55f, 0.50f, 1.0f, win_w, win_h);
+        draw_ui_text("Play", play_x + 14.0f, play_y + 8.0f, 12.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        draw_ui_text("v", play_x + play_w - 15.0f, play_y + 8.0f, 9.5f, 0.85f, 0.88f, 0.95f, 1.0f, 1.0f, win_w, win_h);
+    }
+}
+
+int ShaderRenderer::hit_test_network_dialog(int win_w, int win_h, double mouse_x, double mouse_y) {
+    if (win_w <= 0 || win_h <= 0) return 0;
+
+    float card_w = std::min(static_cast<float>(win_w) - 30.0f, 620.0f);
+    float card_h = std::min(static_cast<float>(win_h) - 30.0f, 410.0f);
+    float card_x = (static_cast<float>(win_w) - card_w) / 2.0f;
+    float card_y = (static_cast<float>(win_h) - card_h) / 2.0f;
+
+    // Close button [X]
+    float close_sz = 22.0f;
+    float close_x = card_x + card_w - close_sz - 8.0f;
+    float close_y = card_y + 7.0f;
+    if (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz) {
+        return 2; // Close / Cancel
+    }
+
+    // Input box
+    float pad = 18.0f;
+    float group_x = card_x + pad;
+    float group_w = card_w - pad * 2.0f;
+    float group_y = card_y + 48.0f;
+    float in_x = group_x + 16.0f;
+    float in_y = group_y + 66.0f;
+    float in_w = group_w - 32.0f;
+    float in_h = 32.0f;
+    if (mouse_x >= in_x && mouse_x <= in_x + in_w && mouse_y >= in_y && mouse_y <= in_y + in_h) {
+        return 3; // Focus input box
+    }
+
+    // Example URLs
+    float ex_y = in_y + in_h + 16.0f;
+    float ex_row_h = 24.0f;
+    for (int i = 0; i < 5; i++) {
+        float row_y = ex_y + static_cast<float>(i) * ex_row_h;
+        if (mouse_x >= in_x && mouse_x <= in_x + in_w && mouse_y >= row_y - 2.0f && mouse_y <= row_y + ex_row_h - 2.0f) {
+            return 10 + i; // Clicked example i
+        }
+    }
+
+    // Checkbox "Show more options"
+    float cb_x = card_x + 20.0f;
+    float cb_y = card_y + card_h - 35.0f;
+    if (mouse_x >= cb_x && mouse_x <= cb_x + 160.0f && mouse_y >= cb_y - 4.0f && mouse_y <= cb_y + 18.0f) {
+        return 4; // Toggle checkbox
+    }
+
+    // Cancel Button
+    float cancel_w = 80.0f;
+    float cancel_h = 30.0f;
+    float cancel_x = card_x + card_w - cancel_w - 20.0f;
+    float cancel_y = card_y + card_h - 39.0f;
+    if (mouse_x >= cancel_x && mouse_x <= cancel_x + cancel_w && mouse_y >= cancel_y && mouse_y <= cancel_y + cancel_h) {
+        return 2; // Cancel
+    }
+
+    // Play Button
+    float play_w = 92.0f;
+    float play_h = 30.0f;
+    float play_x = cancel_x - play_w - 10.0f;
+    float play_y = cancel_y;
+    if (mouse_x >= play_x && mouse_x <= play_x + play_w && mouse_y >= play_y && mouse_y <= play_y + play_h) {
+        return 1; // Play
+    }
+
+    // Inside card area
+    if (mouse_x >= card_x && mouse_x <= card_x + card_w && mouse_y >= card_y && mouse_y <= card_y + card_h) {
+        return 0; // Inside dialog
+    }
+
+    // Outside card (backdrop)
+    return -1; // Dismiss
+}
+
+bool ShaderRenderer::hit_test_playlist_button(int win_w, int win_h, double mouse_x, double mouse_y, bool show_quality_btn) {
+    if (win_w <= 0 || win_h <= 0) return false;
+    float center_y = static_cast<float>(win_h) - 40.0f;
+    float icon_size = 26.0f;
+    float fs_x = static_cast<float>(win_w) - 42.0f;
+    float q_btn_w = 68.0f;
+    float q_btn_x = fs_x - q_btn_w - 8.0f;
+    float pl_btn_x = show_quality_btn ? (q_btn_x - icon_size - 10.0f) : (fs_x - icon_size - 12.0f);
+    float pl_btn_y = center_y - (icon_size / 2.0f);
+    return (mouse_x >= pl_btn_x - 6.0f && mouse_x <= pl_btn_x + icon_size + 6.0f &&
+            mouse_y >= pl_btn_y - 6.0f && mouse_y <= pl_btn_y + icon_size + 6.0f);
+}
+
+bool ShaderRenderer::hit_test_quality_button(int win_w, int win_h, double mouse_x, double mouse_y) {
+    if (win_w <= 0 || win_h <= 0) return false;
+    float center_y = static_cast<float>(win_h) - 40.0f;
+    float fs_x = static_cast<float>(win_w) - 42.0f;
+    float q_btn_w = 68.0f;
+    float q_btn_h = 24.0f;
+    float q_btn_x = fs_x - q_btn_w - 8.0f;
+    float q_btn_y = center_y - (q_btn_h / 2.0f);
+    return (mouse_x >= q_btn_x - 4.0f && mouse_x <= q_btn_x + q_btn_w + 4.0f &&
+            mouse_y >= q_btn_y - 4.0f && mouse_y <= q_btn_y + q_btn_h + 4.0f);
+}
+
+void ShaderRenderer::render_quality_menu(int win_w, int win_h, double mouse_x, double mouse_y,
+                                        const std::vector<std::string>& options, int selected_idx) {
+    if (win_w <= 0 || win_h <= 0 || options.empty()) return;
+
+    float center_y = static_cast<float>(win_h) - 40.0f;
+    float fs_x = static_cast<float>(win_w) - 42.0f;
+    float q_btn_w = 68.0f;
+    float q_btn_h = 24.0f;
+    float q_btn_x = fs_x - q_btn_w - 8.0f;
+    float q_btn_y = center_y - (q_btn_h / 2.0f);
+
+    float menu_w = 210.0f;
+    float item_h = 28.0f;
+    float header_h = 32.0f;
+    float menu_h = header_h + options.size() * item_h + 10.0f;
+    float menu_x = std::max(10.0f, q_btn_x + (q_btn_w / 2.0f) - (menu_w / 2.0f));
+    if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
+        menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
+    }
+    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+
+    // Outer subtle cyan border
+    draw_ui_rounded_rect(menu_x, menu_y, menu_w, menu_h, 8.0f, 0.0f, 0.85f, 1.0f, 0.35f, 1.0f, win_w, win_h);
+    // Dark glass body
+    draw_ui_rounded_rect(menu_x + 1.0f, menu_y + 1.0f, menu_w - 2.0f, menu_h - 2.0f, 7.0f,
+                         0.04f, 0.07f, 0.14f, 0.96f, 1.0f, win_w, win_h);
+
+    // Header: "Video Quality / جودة الفيديو"
+    std::string header_title = "جودة الفيديو • Quality";
+    float hdr_text_w = get_text_width(header_title, 12.0f);
+    float hdr_x = menu_x + (menu_w - hdr_text_w) / 2.0f;
+    draw_ui_text(header_title, hdr_x, menu_y + 8.0f, 12.0f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+
+    // Separator line
+    draw_ui_rect(menu_x + 8.0f, menu_y + header_h, menu_w - 16.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.15f, 1.0f, win_w, win_h);
+
+    // Options list
+    for (size_t i = 0; i < options.size(); i++) {
+        float item_y = menu_y + header_h + 5.0f + static_cast<float>(i) * item_h;
+        bool is_hover = (mouse_x >= menu_x + 6.0f && mouse_x <= menu_x + menu_w - 6.0f &&
+                         mouse_y >= item_y && mouse_y < item_y + item_h);
+        bool is_selected = (static_cast<int>(i) == selected_idx);
+
+        if (is_selected) {
+            // Active selection highlight
+            draw_ui_rounded_rect(menu_x + 6.0f, item_y, menu_w - 12.0f, item_h - 2.0f, 5.0f,
+                                 0.0f, 0.85f, 1.0f, 0.25f, 1.0f, win_w, win_h);
+            // Glowing cyan indicator dot
+            draw_ui_circle(menu_x + 18.0f, item_y + (item_h - 2.0f) / 2.0f, 3.5f,
+                           0.0f, 0.88f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+            draw_ui_text(options[i], menu_x + 28.0f, item_y + 6.0f, 13.0f,
+                         0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        } else if (is_hover) {
+            // Hover highlight
+            draw_ui_rounded_rect(menu_x + 6.0f, item_y, menu_w - 12.0f, item_h - 2.0f, 5.0f,
+                                 1.0f, 1.0f, 1.0f, 0.10f, 1.0f, win_w, win_h);
+            draw_ui_text(options[i], menu_x + 28.0f, item_y + 6.0f, 13.0f,
+                         1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        } else {
+            draw_ui_text(options[i], menu_x + 28.0f, item_y + 6.0f, 13.0f,
+                         0.85f, 0.88f, 0.92f, 0.85f, 1.0f, win_w, win_h);
+        }
+    }
+}
+
+int ShaderRenderer::hit_test_quality_menu(int win_w, int win_h, double mouse_x, double mouse_y, size_t options_count) {
+    if (win_w <= 0 || win_h <= 0 || options_count == 0) return -1;
+
+    float center_y = static_cast<float>(win_h) - 40.0f;
+    float fs_x = static_cast<float>(win_w) - 42.0f;
+    float q_btn_w = 68.0f;
+    float q_btn_h = 24.0f;
+    float q_btn_x = fs_x - q_btn_w - 8.0f;
+    float q_btn_y = center_y - (q_btn_h / 2.0f);
+
+    float menu_w = 210.0f;
+    float item_h = 28.0f;
+    float header_h = 32.0f;
+    float menu_h = header_h + options_count * item_h + 10.0f;
+    float menu_x = std::max(10.0f, q_btn_x + (q_btn_w / 2.0f) - (menu_w / 2.0f));
+    if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
+        menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
+    }
+    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+
+    if (mouse_x < menu_x + 6.0f || mouse_x > menu_x + menu_w - 6.0f) return -1;
+    for (size_t i = 0; i < options_count; i++) {
+        float item_y = menu_y + header_h + 5.0f + static_cast<float>(i) * item_h;
+        if (mouse_y >= item_y && mouse_y < item_y + item_h) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+bool ShaderRenderer::is_mouse_inside_quality_menu(int win_w, int win_h, double mouse_x, double mouse_y, size_t options_count) {
+    if (win_w <= 0 || win_h <= 0 || options_count == 0) return false;
+
+    float center_y = static_cast<float>(win_h) - 40.0f;
+    float fs_x = static_cast<float>(win_w) - 42.0f;
+    float q_btn_w = 68.0f;
+    float q_btn_h = 24.0f;
+    float q_btn_x = fs_x - q_btn_w - 8.0f;
+    float q_btn_y = center_y - (q_btn_h / 2.0f);
+
+    float menu_w = 210.0f;
+    float item_h = 28.0f;
+    float header_h = 32.0f;
+    float menu_h = header_h + options_count * item_h + 10.0f;
+    float menu_x = std::max(10.0f, q_btn_x + (q_btn_w / 2.0f) - (menu_w / 2.0f));
+    if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
+        menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
+    }
+    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+
+    return (mouse_x >= menu_x && mouse_x <= menu_x + menu_w &&
+            mouse_y >= menu_y && mouse_y <= menu_y + menu_h);
+}
+
+void ShaderRenderer::render_playlist_panel(int win_w, int win_h, double mouse_x, double mouse_y,
+                                          const std::vector<PlaylistChannel>& channels, int active_channel_idx,
+                                          float scroll_y, const std::string& filter_query, bool is_search_focused,
+                                          bool is_fullscreen) {
+    if (win_w <= 0 || win_h <= 0 || channels.empty()) return;
+
+    float panel_w = std::min(360.0f, static_cast<float>(win_w) * 0.42f);
+    float panel_y = is_fullscreen ? 14.0f : 38.0f;
+    float panel_h = static_cast<float>(win_h) - panel_y - 52.0f;
+    float panel_x = static_cast<float>(win_w) - panel_w - 12.0f;
+
+    std::vector<size_t> filtered_indices;
+    std::string query_lower = filter_query;
+    for (char& c : query_lower) c = std::tolower(c);
+
+    for (size_t i = 0; i < channels.size(); i++) {
+        if (query_lower.empty()) {
+            filtered_indices.push_back(i);
+        } else {
+            std::string name_lower = channels[i].name;
+            for (char& c : name_lower) c = std::tolower(c);
+            std::string group_lower = channels[i].group;
+            for (char& c : group_lower) c = std::tolower(c);
+            if (name_lower.find(query_lower) != std::string::npos || group_lower.find(query_lower) != std::string::npos) {
+                filtered_indices.push_back(i);
+            }
+        }
+    }
+
+    // Outer glow border & panel body
+    draw_ui_rounded_rect(panel_x - 1.5f, panel_y - 1.5f, panel_w + 3.0f, panel_h + 3.0f, 10.0f, 0.0f, 0.75f, 1.0f, 0.35f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(panel_x, panel_y, panel_w, panel_h, 9.0f, 0.07f, 0.09f, 0.14f, 0.96f, 1.0f, win_w, win_h);
+
+    // Header bar (40px)
+    float hdr_h = 40.0f;
+    draw_ui_rounded_rect(panel_x, panel_y, panel_w, hdr_h, 9.0f, 0.12f, 0.15f, 0.22f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_rect(panel_x, panel_y + 28.0f, panel_w, 12.0f, 0.12f, 0.15f, 0.22f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_rect(panel_x, panel_y + hdr_h, panel_w, 1.0f, 0.20f, 0.26f, 0.36f, 0.85f, 1.0f, win_w, win_h);
+
+    // Header Title: "Playlist (count)"
+    std::string title_str = "Playlist (" + std::to_string(filtered_indices.size()) + ")";
+    draw_ui_circle(panel_x + 18.0f, panel_y + 20.0f, 3.5f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    draw_ui_text(title_str, panel_x + 28.0f, panel_y + 13.0f, 13.5f, 0.95f, 0.96f, 0.98f, 1.0f, 1.0f, win_w, win_h);
+
+    // Close button [X] at top-right
+    float close_sz = 22.0f;
+    float close_x = panel_x + panel_w - close_sz - 10.0f;
+    float close_y = panel_y + 9.0f;
+    bool close_hover = (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz);
+    if (close_hover) {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 4.0f, 0.85f, 0.22f, 0.28f, 0.90f, 1.0f, win_w, win_h);
+        float tw = get_text_width("X", 10.0f);
+        draw_ui_text("X", close_x + (close_sz - tw) / 2.0f, close_y + 6.0f, 10.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(close_x, close_y, close_sz, close_sz, 4.0f, 0.20f, 0.24f, 0.32f, 0.60f, 1.0f, win_w, win_h);
+        float tw = get_text_width("X", 10.0f);
+        draw_ui_text("X", close_x + (close_sz - tw) / 2.0f, close_y + 6.0f, 10.0f, 0.70f, 0.75f, 0.85f, 0.90f, 1.0f, win_w, win_h);
+    }
+
+    // Search / Filter input bar
+    float search_y = panel_y + hdr_h + 8.0f;
+    float search_h = 28.0f;
+    float search_x = panel_x + 12.0f;
+    float search_w = panel_w - 24.0f;
+
+    if (is_search_focused) {
+        draw_ui_rounded_rect(search_x - 1.0f, search_y - 1.0f, search_w + 2.0f, search_h + 2.0f, 5.0f, 0.0f, 0.80f, 1.0f, 0.85f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_rounded_rect(search_x - 1.0f, search_y - 1.0f, search_w + 2.0f, search_h + 2.0f, 5.0f, 0.22f, 0.28f, 0.38f, 0.75f, 1.0f, win_w, win_h);
+    }
+    draw_ui_rounded_rect(search_x, search_y, search_w, search_h, 4.0f, 0.05f, 0.07f, 0.11f, 1.0f, 1.0f, win_w, win_h);
+
+    if (!filter_query.empty()) {
+        draw_ui_text(filter_query, search_x + 8.0f, search_y + 7.0f, 11.5f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+    } else {
+        draw_ui_text("Filter channels...", search_x + 8.0f, search_y + 7.0f, 11.5f, 0.45f, 0.52f, 0.62f, 0.85f, 1.0f, win_w, win_h);
+    }
+
+    // Channel list container
+    float list_y = search_y + search_h + 8.0f;
+    float list_h = panel_h - (list_y - panel_y) - 8.0f;
+    float item_h = 36.0f;
+
+    float total_content_h = static_cast<float>(filtered_indices.size()) * item_h;
+    float max_scroll = std::max(0.0f, total_content_h - list_h);
+    float clamped_scroll = std::max(0.0f, std::min(max_scroll, scroll_y));
+
+    // Virtualized rendering
+    int first_visible = static_cast<int>(clamped_scroll / item_h);
+    int visible_count = static_cast<int>(list_h / item_h) + 2;
+    int last_visible = std::min(static_cast<int>(filtered_indices.size()), first_visible + visible_count);
+
+    float item_w = panel_w - 24.0f - (max_scroll > 0.0f ? 8.0f : 0.0f);
+
+    for (int idx = first_visible; idx < last_visible; idx++) {
+        size_t orig_idx = filtered_indices[idx];
+        const auto& chan = channels[orig_idx];
+
+        float item_y = list_y + static_cast<float>(idx) * item_h - clamped_scroll;
+        if (item_y + item_h < list_y || item_y > list_y + list_h) continue;
+
+        bool is_active = (static_cast<int>(orig_idx) == active_channel_idx);
+        bool item_hover = (mouse_x >= search_x && mouse_x <= search_x + item_w &&
+                           mouse_y >= item_y && mouse_y <= item_y + item_h);
+
+        if (is_active) {
+            draw_ui_rounded_rect(search_x, item_y, item_w, item_h, 5.0f, 0.0f, 0.45f, 0.85f, 0.35f, 1.0f, win_w, win_h);
+            draw_ui_rect(search_x, item_y + 4.0f, 3.0f, item_h - 8.0f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+        } else if (item_hover) {
+            draw_ui_rounded_rect(search_x, item_y, item_w, item_h, 5.0f, 0.16f, 0.22f, 0.32f, 0.75f, 1.0f, win_w, win_h);
+        }
+
+        // Channel number
+        std::string num_str = std::to_string(orig_idx + 1);
+        draw_ui_text(num_str, search_x + 8.0f, item_y + 11.0f, 10.5f, 0.45f, 0.52f, 0.62f, 0.85f, 1.0f, win_w, win_h);
+
+        float text_start_x = search_x + 36.0f;
+        if (is_active) {
+            draw_ui_circle(text_start_x + 2.0f, item_y + 18.0f, 2.5f, 0.0f, 0.85f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+            text_start_x += 10.0f;
+        }
+
+        // Channel name (truncated if too long)
+        float max_title_w = item_w - (text_start_x - search_x) - 10.0f;
+        std::string disp_title = chan.name;
+        while (get_text_width(disp_title, 11.5f) > max_title_w && disp_title.size() > 4) {
+            disp_title.pop_back();
+        }
+        if (disp_title.size() < chan.name.size()) disp_title += "...";
+
+        float cr = is_active ? 0.0f : (item_hover ? 1.0f : 0.88f);
+        float cg = is_active ? 0.88f : (item_hover ? 1.0f : 0.92f);
+        float cb = is_active ? 1.0f : (item_hover ? 1.0f : 0.96f);
+        draw_ui_text(disp_title, text_start_x, item_y + 11.0f, 11.5f, cr, cg, cb, 1.0f, 1.0f, win_w, win_h);
+    }
+
+    // Scrollbar if content exceeds height
+    if (max_scroll > 0.0f) {
+        float sbar_x = panel_x + panel_w - 9.0f;
+        float sbar_w = 4.0f;
+        draw_ui_rounded_rect(sbar_x, list_y, sbar_w, list_h, 2.0f, 0.15f, 0.18f, 0.25f, 0.5f, 1.0f, win_w, win_h);
+
+        float thumb_h = std::max(20.0f, (list_h / total_content_h) * list_h);
+        float thumb_y = list_y + (clamped_scroll / max_scroll) * (list_h - thumb_h);
+        draw_ui_rounded_rect(sbar_x, thumb_y, sbar_w, thumb_h, 2.0f, 0.0f, 0.75f, 1.0f, 0.8f, 1.0f, win_w, win_h);
+    }
+}
+
+int ShaderRenderer::hit_test_playlist_panel(int win_w, int win_h, double mouse_x, double mouse_y,
+                                            const std::vector<PlaylistChannel>& channels, float scroll_y,
+                                            bool is_fullscreen, const std::string& filter_query) {
+    if (win_w <= 0 || win_h <= 0 || channels.empty()) return -1;
+
+    float panel_w = std::min(360.0f, static_cast<float>(win_w) * 0.42f);
+    float panel_y = is_fullscreen ? 14.0f : 38.0f;
+    float panel_h = static_cast<float>(win_h) - panel_y - 52.0f;
+    float panel_x = static_cast<float>(win_w) - panel_w - 12.0f;
+
+    if (mouse_x < panel_x || mouse_x > panel_x + panel_w || mouse_y < panel_y || mouse_y > panel_y + panel_h) {
+        return -1;
+    }
+
+    // Close button [X]
+    float close_sz = 22.0f;
+    float close_x = panel_x + panel_w - close_sz - 10.0f;
+    float close_y = panel_y + 9.0f;
+    if (mouse_x >= close_x && mouse_x <= close_x + close_sz && mouse_y >= close_y && mouse_y <= close_y + close_sz) {
+        return 1; // Close
+    }
+
+    // Search Bar
+    float hdr_h = 40.0f;
+    float search_y = panel_y + hdr_h + 8.0f;
+    float search_h = 28.0f;
+    float search_x = panel_x + 12.0f;
+    float search_w = panel_w - 24.0f;
+    if (mouse_x >= search_x && mouse_x <= search_x + search_w && mouse_y >= search_y && mouse_y <= search_y + search_h) {
+        return 2; // Focus search
+    }
+
+    // Filter channels
+    std::vector<size_t> filtered_indices;
+    std::string query_lower = filter_query;
+    for (char& c : query_lower) c = std::tolower(c);
+    for (size_t i = 0; i < channels.size(); i++) {
+        if (query_lower.empty()) {
+            filtered_indices.push_back(i);
+        } else {
+            std::string name_lower = channels[i].name;
+            for (char& c : name_lower) c = std::tolower(c);
+            std::string group_lower = channels[i].group;
+            for (char& c : group_lower) c = std::tolower(c);
+            if (name_lower.find(query_lower) != std::string::npos || group_lower.find(query_lower) != std::string::npos) {
+                filtered_indices.push_back(i);
+            }
+        }
+    }
+
+    float list_y = search_y + search_h + 8.0f;
+    float list_h = panel_h - (list_y - panel_y) - 8.0f;
+    float item_h = 36.0f;
+    float total_content_h = static_cast<float>(filtered_indices.size()) * item_h;
+    float max_scroll = std::max(0.0f, total_content_h - list_h);
+    float clamped_scroll = std::max(0.0f, std::min(max_scroll, scroll_y));
+
+    if (mouse_y >= list_y && mouse_y <= list_y + list_h) {
+        float relative_y = static_cast<float>(mouse_y) - list_y + clamped_scroll;
+        int clicked_idx = static_cast<int>(relative_y / item_h);
+        if (clicked_idx >= 0 && clicked_idx < static_cast<int>(filtered_indices.size())) {
+            return 100 + static_cast<int>(filtered_indices[clicked_idx]);
+        }
+    }
+
+    return 0; // Clicked inside panel body
+}
+
+

@@ -3,17 +3,17 @@ Version=1.0
 Type=Application
 Name=VMP
 GenericName=Video Max Player
-Comment=VMP v0.0.2-beta - Ultra-native high-performance HDR video player
-Exec=vmp_engine %F
+Comment=VMP v0.0.5-beta - Ultra-native high-performance HDR video player
+Exec=VMP %F
 Icon=vmp
 Terminal=false
 Categories=AudioVideo;Video;Player;
 MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/x-flv;video/ogg;video/mp2t;video/x-ms-wmv;
-Keywords=Video;Player;Media;Movie;Film;VMP;Oculus;
+Keywords=Video;Player;Media;Movie;Film;VMP;
 StartupNotify=true
 StartupWMClass=vmp
 Actions=OpenWelcome;
 
 [Desktop Action OpenWelcome]
 Name=Open VMP
-Exec=vmp_engine
+Exec=VMP

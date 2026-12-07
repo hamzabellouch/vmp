@@ -1,0 +1,188 @@
+name: Build and Release VMP (Linux, Windows & macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux Binaries (CLI & Desktop)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config \
+            libavcodec-dev libavformat-dev libswscale-dev libswresample-dev libavutil-dev \
+            libgl1-mesa-dev libglfw3-dev libsdl2-dev libfreetype-dev libfribidi-dev \
+            libva-dev libdbus-1-dev
+
+      - name: Build and Package Linux (Standard, Portable & CLI)
+        run: |
+          chmod +x scripts/package_linux.sh
+          ./scripts/package_linux.sh
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmp-linux-x86_64
+          path: dist/*.tar.gz
+
+  build-windows:
+    name: Build Windows Binaries (CLI & Desktop .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-sdl2
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-fribidi
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Build Windows Binaries
+        shell: msys2 {0}
+        run: |
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Package Windows Release (Standard, Portable & CLI)
+        shell: msys2 {0}
+        run: |
+          ROOT_DIR="$(pwd)"
+
+          copy_ucrt64_dlls() {
+            local target_dir="$1"
+            shift
+            (
+              cd "$target_dir"
+              for bin in "$@"; do
+                for dll in $(ntldd -R "$bin" 2>/dev/null | grep -iE "ucrt64[/\\\\]bin" | awk '{print $3}'); do
+                  local unix_dll
+                  unix_dll="$(cygpath -u "$dll" 2>/dev/null || echo "$dll")"
+                  if [ -f "$unix_dll" ]; then
+                    cp -u "$unix_dll" .
+                  fi
+                done
+              done
+              cp -u /ucrt64/bin/libwinpthread-1.dll . || true
+              cp -u /ucrt64/bin/libstdc++-6.dll . || true
+              cp -u /ucrt64/bin/libgcc_s_seh-1.dll . || true
+            )
+          }
+
+          # 1. Package Standard Windows Release
+          PKG_STD="VMP-v0.0.5-beta-Windows-x64"
+          rm -rf "${ROOT_DIR}/dist/${PKG_STD}"
+          mkdir -p "${ROOT_DIR}/dist/${PKG_STD}/bin" "${ROOT_DIR}/dist/${PKG_STD}/scripts"
+
+          cp "${ROOT_DIR}/build/desktop/VMP.exe" "${ROOT_DIR}/dist/${PKG_STD}/bin/VMP.exe"
+          cp "${ROOT_DIR}/build/cli/vmp-cli.exe" "${ROOT_DIR}/dist/${PKG_STD}/bin/vmp-cli.exe"
+
+          if [ -f "${ROOT_DIR}/desktop/scripts/vmp_yt_resolve.py" ]; then
+            cp "${ROOT_DIR}/desktop/scripts/vmp_yt_resolve.py" "${ROOT_DIR}/dist/${PKG_STD}/scripts/"
+          fi
+          cp "${ROOT_DIR}/README.md" "${ROOT_DIR}/dist/${PKG_STD}/"
+          cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/dist/${PKG_STD}/"
+
+          copy_ucrt64_dlls "${ROOT_DIR}/dist/${PKG_STD}/bin" VMP.exe vmp-cli.exe
+          (cd "${ROOT_DIR}/dist/${PKG_STD}" && cmake -E tar "cf" "../${PKG_STD}.zip" --format=zip bin scripts README.md LICENSE)
+
+          # 2. Package Portable Windows Release (with local config.ini)
+          PKG_PORTABLE="VMP-v0.0.5-beta-Windows-Portable"
+          rm -rf "${ROOT_DIR}/dist/${PKG_PORTABLE}"
+          cp -r "${ROOT_DIR}/dist/${PKG_STD}" "${ROOT_DIR}/dist/${PKG_PORTABLE}"
+          printf '[General]\nportable_mode=true\n' > "${ROOT_DIR}/dist/${PKG_PORTABLE}/bin/config.ini"
+          (cd "${ROOT_DIR}/dist/${PKG_PORTABLE}" && cmake -E tar "cf" "../${PKG_PORTABLE}.zip" --format=zip bin scripts README.md LICENSE)
+
+          # 3. Package Standalone Windows CLI Release
+          PKG_CLI="vmp-cli-v0.0.5-beta-Windows-x64"
+          rm -rf "${ROOT_DIR}/dist/${PKG_CLI}"
+          mkdir -p "${ROOT_DIR}/dist/${PKG_CLI}/bin"
+          cp "${ROOT_DIR}/build/cli/vmp-cli.exe" "${ROOT_DIR}/dist/${PKG_CLI}/bin/vmp-cli.exe"
+          CLI_FILES=(bin LICENSE)
+          if [ -f "${ROOT_DIR}/cli/README.md" ]; then
+            cp "${ROOT_DIR}/cli/README.md" "${ROOT_DIR}/dist/${PKG_CLI}/"
+            CLI_FILES+=(README.md)
+          fi
+          cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/dist/${PKG_CLI}/"
+
+          copy_ucrt64_dlls "${ROOT_DIR}/dist/${PKG_CLI}/bin" vmp-cli.exe
+          (cd "${ROOT_DIR}/dist/${PKG_CLI}" && cmake -E tar "cf" "../${PKG_CLI}.zip" --format=zip "${CLI_FILES[@]}")
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmp-windows-x64
+          path: dist/*.zip
+
+  build-macos:
+    name: Build macOS Binaries (CLI, Desktop .app & .dmg)
+    runs-on: macos-14
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew Dependencies
+        run: |
+          brew update
+          brew install cmake ninja pkg-config ffmpeg sdl2 glfw freetype fribidi
+
+      - name: Build and Package macOS (Standard, Portable & CLI)
+        run: |
+          chmod +x scripts/package_macos.sh
+          ./scripts/package_macos.sh
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vmp-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+            dist/*.zip
+
+  create-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Create Release and Upload Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/*.zip
+            release-artifacts/*.dmg
+          draft: false
+          prerelease: false
+          generate_release_notes: true

@@ -74,38 +74,40 @@ static std::string get_file_size_string(uintmax_t size) {
 static void print_banner() {
     std::cout << Color::CYAN << Color::BOLD
               << "============================================================\n"
-              << "   VMP CLI v0.0.2-beta - Video Max Player CLI       \n"
+              << "   VMP CLI " VMP_VERSION_STRING " - Video Max Player CLI       \n"
               << "   Probe Info | Hardware Acceleration | Telemetry Benchmark \n"
               << "============================================================\n"
               << Color::RESET;
 }
 
 static void print_help(const char* prog_name) {
+    (void)prog_name;
     print_banner();
     std::cout << Color::BOLD << "\nUSAGE:\n" << Color::RESET
-              << "  " << prog_name << " <command> [arguments] [options]\n\n"
+              << "  vmp-cli [video_file] [command] [options]\n\n"
               << Color::BOLD << "COMMANDS:\n" << Color::RESET
-              << "  " << Color::GREEN << "info <video_file>" << Color::RESET 
+              << "  " << Color::GREEN << "vmp-cli <video_file>" << Color::RESET 
               << "\n      Display comprehensive technical metadata (codecs, tracks, streams, bitrates).\n\n"
-              << "  " << Color::GREEN << "benchmark <video_file> [options]" << Color::RESET 
-              << "      Options:\n"
+              << "  " << Color::GREEN << "vmp-cli benchmark <video_file> [options]" << Color::RESET 
+              << "\n      Options:\n"
               << "        --frames <N>           Limit benchmark to N frames (default: all or 1000)\n"
               << "        --duration <sec>       Limit benchmark to duration in seconds\n"
               << "        --hw-accel <mode>      Decoder mode: auto, vaapi, cuda, cpu (default: auto)\n"
               << "        --cpu, --no-hw         Force multi-threaded AVX2 CPU engine\n"
               << "        --export-stats <file>  Export telemetry data and latency to JSON report\n\n"
-              << "  " << Color::GREEN << "hw-accel" << Color::RESET 
+              << "  " << Color::GREEN << "vmp-cli hw-accel" << Color::RESET 
               << "\n      Probe and list hardware decoding APIs supported on the current host system.\n\n"
-              << "  " << Color::GREEN << "resume [options]" << Color::RESET 
+              << "  " << Color::GREEN << "vmp-cli resume [options]" << Color::RESET 
               << "\n      Inspect or clear saved playback resume positions.\n"
               << "      Options:\n"
               << "        --list                 List all remembered playback resume positions\n"
               << "        --clear [video_file]   Clear saved position for a video (or all if omitted)\n\n"
               << Color::BOLD << "EXAMPLES:\n" << Color::RESET
-              << "  " << prog_name << " info movie.mkv\n"
-              << "  " << prog_name << " benchmark 4k_sample.mp4 --export-stats report.json\n"
-              << "  " << prog_name << " hw-accel\n"
-              << "  " << prog_name << " resume --list\n\n";
+              << "  vmp-cli\n"
+              << "  vmp-cli info movie.mkv\n"
+              << "  vmp-cli benchmark 4k_sample.mp4 --export-stats report.json\n"
+              << "  vmp-cli hw-accel\n"
+              << "  vmp-cli resume --list\n\n";
 }
 
 // 1. Command: info
@@ -510,22 +512,33 @@ static int cmd_benchmark(const std::string& filepath, int max_frames, double max
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
-        print_help(argv[0]);
+        cmd_hw_accel();
+        std::cout << Color::BOLD << "USAGE REFERENCE:\n" << Color::RESET
+                  << "  " << Color::GREEN << "vmp-cli <video_file>" << Color::RESET << "           Display video technical info & streams\n"
+                  << "  " << Color::GREEN << "vmp-cli benchmark <video>" << Color::RESET << "     Run decoding speed & FPS benchmark\n"
+                  << "  " << Color::GREEN << "vmp-cli --help" << Color::RESET << "               Show full command-line help\n\n";
         return 0;
     }
 
     std::string command = argv[1];
 
     if (command == "--help" || command == "-h" || command == "help") {
-        print_help(argv[0]);
+        print_help("vmp-cli");
         return 0;
     }
 
     if (command == "--version" || command == "-v" || command == "version") {
-        std::cout << Color::CYAN << Color::BOLD << "VMP v0.0.2-beta (Linux x86_64)\n" << Color::RESET
+#if defined(_WIN32)
+        std::string platform = "Windows x64";
+#elif defined(__APPLE__)
+        std::string platform = "macOS";
+#else
+        std::string platform = "Linux x86_64";
+#endif
+        std::cout << Color::CYAN << Color::BOLD << "VMP " << VMP_VERSION_STRING << " (" << platform << ")\n" << Color::RESET
                   << "Ultra-Native High-Performance Video Max Player & Benchmark CLI\n"
-                  << "Version: v0.0.2-beta (Beta Preview)\n"
-                  << "Standard: C++20 | Optimizations: AVX2, FMA, LTO\n"
+                  << "Version: " << VMP_VERSION_STRING << " (Beta Preview)\n"
+                  << "Standard: C++23 | Optimizations: Native Hardware, LTO\n"
                   << "License: MIT\n";
         return 0;
     }
@@ -537,7 +550,7 @@ int main(int argc, char* argv[]) {
     if (command == "info") {
         if (argc < 3) {
             std::cerr << Color::RED << "Error: 'info' command requires a video file path.\n"
-                      << "Usage: " << argv[0] << " info <video_file>\n" << Color::RESET;
+                      << "Usage: vmp-cli info <video_file>\n" << Color::RESET;
             return 1;
         }
         return cmd_info(argv[2]);
@@ -552,7 +565,7 @@ int main(int argc, char* argv[]) {
     if (command == "benchmark") {
         if (argc < 3) {
             std::cerr << Color::RED << "Error: 'benchmark' command requires a video file path.\n"
-                      << "Usage: " << argv[0] << " benchmark <video_file> [options]\n" << Color::RESET;
+                      << "Usage: vmp-cli benchmark <video_file> [options]\n" << Color::RESET;
             return 1;
         }
         std::string video_file = argv[2];
@@ -596,6 +609,6 @@ int main(int argc, char* argv[]) {
     }
 
     std::cerr << Color::RED << "Unknown command: " << command << Color::RESET << "\n";
-    print_help(argv[0]);
+    print_help("vmp-cli");
     return 1;
 }

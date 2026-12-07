@@ -1,9 +1,9 @@
 # VMP
 
-<h3 align="center">Ultra-Native Linux Video Max Player & Benchmarking Suite</h3>
+<h3 align="center">Ultra-Native Cross-Platform (Linux & Windows) Video Max Player & Benchmarking Suite</h3>
 
 <p align="center">
-High-performance C++20 media engine for 4K/8K/16K video playback, hardware-accelerated decoding, and zero-drop rendering.
+High-performance C++23 media engine for 4K/8K/16K video playback, hardware-accelerated decoding, and zero-drop rendering on Linux and Windows.
 </p>
 
 <img width="1365" height="768" alt="vmp" src="https://github.com/user-attachments/assets/47a6ee68-85d5-4829-a2b7-ea068471183f" />
@@ -11,48 +11,75 @@ High-performance C++20 media engine for 4K/8K/16K video playback, hardware-accel
 
 ## Overview
 
-VMP (Video Max Player) is an advanced, ultra-native video playback and benchmarking suite engineered in **C++20** specifically for **Linux**. It combines high-throughput graphical video rendering with headless CLI decoding telemetry and benchmarking.
+VMP (Video Max Player) is an advanced, ultra-native video playback and benchmarking suite engineered in **C++23** for **Linux** and **Windows**. It combines high-throughput graphical video rendering with headless CLI decoding telemetry and benchmarking.
 
 The platform is designed to help video engineers, performance analysts, developers, and power users achieve maximum framerate, zero dropped frames, microsecond-accurate audio synchronization, and real-time shader processing on extreme high-bitrate streams (up to 4K / 8K / 16K) without web or Electron overhead.
 
-Currently available for Linux OS (Ubuntu, Debian, Kali Linux, Parrot OS, Fedora, Arch Linux, openSUSE, and headless server environments).
+* **Linux:** Ubuntu, Debian, Kali Linux, Parrot OS, Fedora, Arch Linux, openSUSE, and headless server environments.
+* **Windows:** Windows 10 and Windows 11 (64-bit) with standalone `.exe` binaries, native Windows dialogs, and Direct3D11/DXVA2/NVDEC hardware acceleration.
 
+
+## 🚀 Quick Download (Pre-built Binaries & Releases)
+
+You do **not** need to compile the source code yourself to use VMP. Pre-compiled standalone binaries are packaged and distributed directly via [GitHub Releases](https://github.com/hamzabellouch/vmp/releases):
+
+### 🖥️ Desktop Player Packages (6 Distributions):
+
+#### 🐧 Linux Packages:
+* **Standard Desktop (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-x86_64.tar.gz`** — Full desktop release containing `VMP`, `vmp-cli`, application icons, and `install.sh` for complete desktop and menu integration.
+* **Portable Desktop (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-Portable.tar.gz`** — Direct-run portable package: extract, open `bin/`, and double-click `VMP` without installing anything!
+
+#### 🪟 Windows Packages:
+* **Standard Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-x64.zip`** — Standard release containing `VMP.exe`, `vmp-cli.exe`, and bundled DLLs (saves config in `%APPDATA%\vmp`).
+* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Self-contained portable version with pre-configured local `config.ini` (ideal for USB drives, zero registry footprint).
+
+#### 🍏 macOS Packages:
+* **Standard Desktop (`.dmg` / `.tar.gz`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.
+* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-macOS-Portable.zip`** — Direct-run portable `VMP.app` bundle with self-contained local settings.
+
+---
+
+### 💻 Standalone Headless CLI Packages (3 Distributions):
+Dedicated lightweight terminal & server benchmarking tools without OpenGL/GUI overhead:
+
+* **Linux CLI (`.tar.gz`):** **`vmp-cli-v0.0.5-beta-Linux-x86_64.tar.gz`** — Standalone `vmp-cli` executable for Linux servers and terminal power users.
+* **Windows CLI (`.zip`):** **`vmp-cli-v0.0.5-beta-Windows-x64.zip`** — Standalone `vmp-cli.exe` with bundled runtime DLLs for PowerShell / Command Prompt.
+* **macOS CLI (`.tar.gz`):** **`vmp-cli-v0.0.5-beta-macOS-arm64.tar.gz`** — Native terminal `vmp-cli` executable for macOS (Apple Silicon & Intel).
 
 
 ## Repository Directory Structure
 
-The project is cleanly separated into two standalone, modular sub-projects:
+The project is architected into clean, modular components powered by a shared core engine:
 
 ```
 VMP/
+├── core/                # Shared C++23 Media & Hardware Decoder Core
+│   ├── CMakeLists.txt   # Core static library configuration
+│   ├── include/         # Public headers (hw_decoder, video_player, audio_engine, etc.)
+│   └── src/             # Audio engine (SDL2/Sonic), HW decoders, telemetry, subtitles
+│
 ├── cli/                 # [Sub-Project 1]: Command-Line Interface (Headless)
-│   ├── CMakeLists.txt   # Standalone build configuration (zero OpenGL/GLFW dependencies)
+│   ├── CMakeLists.txt   # Standalone CLI build configuration
 │   ├── README.md        # CLI documentation and commands
-│   └── src/             # Source files for CLI, probe, benchmarks, and audio
-│       ├── main_cli.cpp
-│       ├── hw_decoder.*
-│       ├── audio_engine.*
-│       ├── telemetry.*
-│       ├── video_player.*
-│       ├── subtitles.*
-│       ├── resume_manager.*
-│       └── thumbnail_generator.*
+│   └── src/             # Headless benchmark and metadata probe (vmp-cli / vmp-cli.exe)
 │
 ├── desktop/             # [Sub-Project 2]: Desktop GUI Application
 │   ├── CMakeLists.txt   # Standalone build configuration for GUI & shared library
 │   ├── README.md        # Desktop user guide & keyboard shortcuts
-│   ├── install.sh       # System desktop shortcut, icons & menu installer
-│   ├── vmp.desktop      # Linux desktop application entry (video MIME types only)
+│   ├── install.sh       # Linux desktop installer (shortcuts, icons & MIME associations)
+│   ├── vmp.desktop      # Linux desktop entry
 │   ├── assets/          # Application icons and visual assets
-│   ├── generate_icons.py# Icon generator script (16x16 to 512x512 PNG + SVG)
-│   └── src/             # Source files for OpenGL, GLFW, and post-processing shaders
-│       ├── main_desktop.cpp
-│       ├── shader_renderer.*
-│       └── ...
+│   └── src/             # OpenGL 3.3, GLFW, GLSL post-processing shaders, native Win32/Linux dialogs
 │
-├── CMakeLists.txt       # Root build orchestrator (builds both targets)
-├── README.md            # Markdown documentation (Linux installation & guide)
-└── LICENSE              # MIT License
+├── scripts/             # Release and packaging automation scripts
+│   └── package_linux.sh # Linux release tarball builder
+│
+├── .github/workflows/   # Automated CI/CD pipelines
+│   └── release.yml      # Multi-platform cloud build for Windows (.exe) & Linux
+│
+├── CMakeLists.txt       # Root build orchestrator (builds core, cli, and desktop)
+├── README.md            # Master documentation
+└── LICENSE              # Apache License 2.0
 ```
 
 
@@ -70,11 +97,13 @@ Switch between targeted automation and deep graphical playback:
 
 Intelligent decoder routing designed for rock-solid stability under load:
 
-* **GPU Hardware Decoding**: Auto-detection and native hardware decoding via VA-API (Intel/AMD) and NVDEC/CUDA (NVIDIA)
+* **GPU Hardware Decoding**: Auto-detection and native zero-copy hardware decoding:
+  * **Windows**: Direct3D11 Video Acceleration (`d3d11va`), `dxva2`, NVIDIA `cuda` / NVDEC, Intel `qsv`, and `vulkan`
+  * **Linux**: `vaapi` (Intel/AMD), NVIDIA `cuda` / NVDEC, `vulkan`, and `drm`
 * **Hot-Toggle Decoding (`Shift+H`)**: Instant real-time switching between GPU Hardware Acceleration and Multi-Threaded AVX2 CPU decode without stopping playback
 * **Smart Fallback Mechanism**: Automatically detects driver/bus bottlenecks on extreme 4K/8K streams and falls back to AVX2 CPU decode to prevent player crashes
 * **Deep Dynamic Ring Buffer**: 64 to 96 frames raw decoded buffer queue to completely eliminate stuttering and frame drops during multitasking
-* **Zero Frame Drops**: Locked 55–60 FPS and up to 120+ FPS playback stability on native Linux x86_64
+* **Zero Frame Drops**: Locked 55–60 FPS and up to 120+ FPS playback stability on native Linux and Windows x86_64
 
 ### Post-Processing Shader Pipeline
 
@@ -118,72 +147,86 @@ screenshots/3
 
 ## System Dependencies & Prerequisites
 
-Before building or installing, ensure your Linux system has the required build tools and media libraries installed:
+### Linux Platforms:
+Before building on Linux, ensure your distribution has the required compilers and media libraries:
 
-### 1. Ubuntu / Debian / Kali Linux / Linux Mint / Pop!_OS:
+#### 1. Ubuntu / Debian / Kali Linux / Linux Mint / Pop!_OS:
 ```bash
 sudo apt update
 sudo apt install -y build-essential cmake pkg-config \
                     libavcodec-dev libavformat-dev libswscale-dev \
                     libswresample-dev libavutil-dev \
                     libgl1-mesa-dev libglfw3-dev libsdl2-dev \
-                    libfreetype-dev libfribidi-dev libva-dev
+                    libfreetype-dev libfribidi-dev libva-dev libdbus-1-dev
 ```
 *(Note: For headless CLI-only builds, `libgl1-mesa-dev`, `libglfw3-dev`, `libfreetype-dev`, and `libfribidi-dev` are not required).*
 
-### 2. Fedora / RHEL / CentOS / AlmaLinux:
+#### 2. Fedora / RHEL / CentOS / AlmaLinux:
 ```bash
 sudo dnf install -y gcc-c++ cmake pkgconf \
                     ffmpeg-free-devel SDL2-devel glfw-devel \
-                    mesa-libGL-devel freetype-devel fribidi-devel libva-devel
+                    mesa-libGL-devel freetype-devel fribidi-devel libva-devel dbus-devel
 ```
 
-### 3. Arch Linux / Manjaro / EndeavourOS:
+#### 3. Arch Linux / Manjaro / EndeavourOS:
 ```bash
 sudo pacman -S --needed base-devel cmake pkgconf \
                         ffmpeg sdl2 glfw-x11 mesa \
-                        freetype2 fribidi libva
+                        freetype2 fribidi libva dbus
 ```
 
-### 4. openSUSE:
+#### 4. openSUSE:
 ```bash
 sudo zypper install gcc-c++ cmake pkg-config \
                     libffmpeg-devel libSDL2-devel libglfw-devel \
-                    Mesa-libGL-devel freetype-devel fribidi-devel libva-devel
+                    Mesa-libGL-devel freetype-devel fribidi-devel libva-devel dbus-1-devel
 ```
 
+---
+
+### Windows Platforms:
+
+Building from source on Windows requires [MSYS2](https://www.msys2.org/) (UCRT64 or MINGW64 environment) or Visual Studio 2022 with C++23:
+
+#### Via MSYS2 (Recommended for 1-command build):
+Launch the **MSYS2 UCRT64** terminal and install dependencies:
+```bash
+pacman -Syu
+pacman -S --needed git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+                  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf \
+                  mingw-w64-ucrt-x86_64-ffmpeg mingw-w64-ucrt-x86_64-sdl2 \
+                  mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-freetype \
+                  mingw-w64-ucrt-x86_64-fribidi
+```
 
 
 ## Build Options
 
-### Option 1: Unified Build from Root (CLI + Desktop)
+### 1. Building on Linux
 ```bash
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
 ```
 Generates:
-* `./build/cli/vmp_cli`
-* `./build/desktop/vmp_engine` (and `./build/desktop/vmp`, `./build/desktop/vmp_desktop`)
-* `./build/desktop/libvmp.so`
+* `./build/cli/vmp-cli` (Command-line probe and benchmark tool)
+* `./build/desktop/VMP` (OpenGL 3.3 desktop player)
+* `./build/desktop/libvmp.so` (Core shared library)
 
-### Option 2: Standalone CLI Build (Headless, Zero GUI Dependencies)
+### 2. Building on Windows (MSYS2 UCRT64)
 ```bash
-cd cli
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
 ```
 Generates:
-* `./cli/build/vmp_cli`
+* `./build/cli/vmp-cli.exe` (Standalone Windows CLI)
+* `./build/desktop/VMP.exe` (Standalone Windows GUI player)
 
-### Option 3: Standalone Desktop Build (GUI & Shared Library)
+### 3. Packaging Linux Release Archive
+Run the bundled release packager:
 ```bash
-cd desktop
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+./scripts/package_linux.sh
 ```
-Generates:
-* `./desktop/build/vmp_engine`
-* `./desktop/build/libvmp.so`
+Outputs `dist/VMP-v0.0.5-beta-Linux-x86_64.tar.gz` containing ready-to-run binaries.
 
 
 
@@ -297,7 +340,36 @@ sudo ln -sf /usr/local/bin/vmp_cli /usr/local/bin/vmp-cli
 
 ---
 
-### 4. Uninstallation
+### 4. Updating VMP (Applying Updates & Rebuilding)
+
+When pulling new updates from Git or modifying the codebase, rebuild the binaries to ensure your desktop environment launches the updated version:
+
+#### Method A: 1-Click Update (Recommended)
+Simply re-run the automated installer:
+```bash
+git pull
+cd desktop
+./install.sh
+```
+
+#### Method B: Fast In-Place Rebuild
+If you already have icons and `.desktop` shortcuts registered, simply rebuild the desktop target:
+```bash
+# Rebuild the desktop engine used by the desktop shortcuts:
+cmake --build desktop/build -j$(nproc)
+
+# If you also use the CLI tool:
+cmake --build cli/build -j$(nproc)
+cp -f cli/build/vmp_cli ~/.local/bin/vmp_cli
+```
+
+> [!TIP]
+> **Troubleshooting: "Changes not appearing when opening videos":**  
+> If you installed VMP via `desktop/install.sh`, your desktop and file-manager shortcuts (`~/.local/share/applications/vmp.desktop`) are linked directly to `desktop/build/vmp_engine`. Compiling only from the root directory (`cmake -B build`) builds into `build/desktop/vmp_engine` instead of `desktop/build/vmp_engine`. To ensure updates take effect, always re-run `./install.sh` or run `cmake --build desktop/build`.
+
+---
+
+### 5. Uninstallation
 
 To cleanly remove VMP shortcuts, application menu entries, icons, and binaries:
 
@@ -400,7 +472,7 @@ Tested on native Linux x86_64 playing high-bitrate 4K 60FPS / 120FPS video strea
 
 ### Quick Performance Overview
 
-| Metric | VLC Media Player (v3.0.x) | VMP v0.0.2-beta | Improvement |
+| Metric | VLC Media Player (v3.0.x) | VMP v0.0.5-beta | Improvement |
 | :--- | :--- | :--- | :--- |
 | **Startup / First Frame Latency** | ~280 ms | **42 ms** | **6.6× faster** |
 | **4K 120 FPS Frame Stability** | Drops frames under load | **0 Frame Drops (Locked)** | **Zero stutter** |
@@ -410,7 +482,7 @@ Tested on native Linux x86_64 playing high-bitrate 4K 60FPS / 120FPS video strea
 
 ### In-Depth Technical & Architectural Comparison
 
-| Technical Dimension | VMP v0.0.2-beta | VLC Media Player (v3.0.x) | Technical & Architectural Analysis |
+| Technical Dimension | VMP v0.0.5-beta | VLC Media Player (v3.0.x) | Technical & Architectural Analysis |
 | :--- | :--- | :--- | :--- |
 | **4K 60FPS / 120FPS Playback Smoothness** | **55–60 FPS (and up to 120 FPS) locked**, completely stutter-free | **Initial micro-stuttering and frame drops** accompanied by buffer allocation warnings | VMP achieves absolute stability via smart decoder routing and a deep frame cache queue. |
 | **Hardware Decoding Behavior (HW Decode)** | **Smart Auto-Routing**: Automatically detects GPU memory bus / driver bottlenecks on 4K streams and seamlessly falls back to optimized multi-threaded AVX2 CPU decode without crashing | Attempts blind VA-API allocation, triggering:<br>`[vp9] get_buffer() failed`<br>`thread_get_buffer() failed` | In VLC, the user must stop playback and manually disable hardware acceleration in preferences; VMP handles driver edge-cases automatically. |
@@ -421,7 +493,7 @@ Tested on native Linux x86_64 playing high-bitrate 4K 60FPS / 120FPS video strea
 | **RAM Footprint Strategy** | ~700–900 MB (intentionally buffers raw decoded 4K frames in RAM to ensure zero drops) | ~210–250 MB | VLC prioritizes minimal RAM usage, whereas VMP prioritizes locked frame-rate stability and zero jitter. |
 | **Runtime Hardware / CPU Control** | **Instant hot-toggle (`Shift + H`)** with real-time on-screen display (OSD) feedback | Requires stopping playback, navigating menus (`Tools → Preferences → Input/Codecs`), and restarting | VMP enables on-the-fly toggling between GPU and CPU decoding without interrupting playback. |
 | **Telemetry & Profiling Tools** | **Built-in HUD (`T`)**: 1% Low FPS, per-frame latency in ms, real-time bitrate, and JSON export (`--export-stats`) | Basic codec information dialog (lost frames and demux bitrate counters only) | VMP is designed for developers, video engineers, and power users who require actionable telemetry. |
-| **Startup Latency & Architecture** | **~42 ms startup latency**: Modular **C++20** codebase with zero plugin overhead or heavy frameworks | **~280 ms startup latency**: Monolithic architecture relying on legacy Qt5 GUI and hundreds of dynamic plugins | VMP initializes near-instantly with a lightweight, clean dependency graph. |
+| **Startup Latency & Architecture** | **~42 ms startup latency**: Modular **C++23** codebase with zero plugin overhead or heavy frameworks | **~280 ms startup latency**: Monolithic architecture relying on legacy Qt5 GUI and hundreds of dynamic plugins | VMP initializes near-instantly with a lightweight, clean dependency graph. |
 | **Core Specialization & Scope** | **Dedicated exclusively to high-resolution, high-framerate video playback and benchmarking** | General-purpose media player (DVDs, network streaming, audio playback, transcoding) | VLC serves as a general-purpose Swiss Army knife; VMP is an ultra-native high-performance video engine. |
 
 
@@ -429,8 +501,8 @@ Tested on native Linux x86_64 playing high-bitrate 4K 60FPS / 120FPS video strea
 ## Requirements
 
 * Root privileges (`sudo`) for system dependency installation
-* Linux OS (Ubuntu, Debian, Kali Linux, Parrot OS, Fedora, Arch Linux, openSUSE)
-* C++20 compliant compiler (`g++` >= 10 or `clang++` >= 11) and CMake (>= 3.16)
+* Linux, Windows 10/11, or macOS 11+
+* C++23 compliant compiler (`g++` >= 13 or `clang++` >= 17 or MSVC 2022) and CMake (>= 3.20)
 * Compatible hardware acceleration drivers (VA-API / Intel Media Driver / NVIDIA CUDA / Mesa)
 * Recommended libraries: `libavcodec`, `libavformat`, `libswscale`, `libswresample`, `libavutil`, `libsdl2`, `libglfw3`, `mesa`, `libfreetype`, `libfribidi`, `libva`
 

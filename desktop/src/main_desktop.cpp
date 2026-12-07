@@ -1,11 +1,32 @@
 #include <iostream>
 #include <iomanip>
-#include <GLFW/glfw3.h>
+#include "gl_win_loader.h"
 #include <filesystem>
 #include <chrono>
 #include <sstream>
 #include <unordered_set>
 #include <algorithm>
+#include <climits>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <io.h>
+#define popen _popen
+#define pclose _pclose
+#ifndef PATH_MAX
+#define PATH_MAX MAX_PATH
+#endif
+#else
+#include <unistd.h>
+#endif
 
 #include "video_player.h"
 #include "shader_renderer.h"
@@ -13,6 +34,8 @@
 #include "subtitles.h"
 #include "resume_manager.h"
 #include "thumbnail_generator.h"
+#include "config_manager.h"
+#include "mpris_manager.h"
 #include "material_icons_data.h"
 #include "app_icon_data.h"
 
@@ -196,6 +219,16 @@ static bool is_image_file(const std::string& path) {
 }
 
 static bool is_video_file(const std::string& path) {
+    if (path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0 ||
+        path.rfind("rtsp://", 0) == 0 || path.rfind("rtmp://", 0) == 0 ||
+        path.rfind("udp://", 0) == 0 || path.rfind("tcp://", 0) == 0) {
+        return true;
+    }
+    if (path.length() >= 5) {
+        std::string lower_tail = path.substr(path.length() - 5);
+        for (char& c : lower_tail) c = std::tolower(c);
+        if (lower_tail == ".d.ts") return false;
+    }
     std::string ext = "";
     size_t dot = path.find_last_of('.');
     if (dot != std::string::npos) {
@@ -206,6 +239,217 @@ static bool is_video_file(const std::string& path) {
         ".mp4", ".mkv", ".webm", ".avi", ".mov", ".flv", ".ts", ".m4v", ".wmv", ".3gp", ".ogv", ".m2ts"
     };
     return vid_exts.count(ext) > 0;
+}
+
+static bool is_youtube_url(const std::string& url) {
+    std::string lower = url;
+    for (char& c : lower) c = std::tolower(static_cast<unsigned char>(c));
+    return (lower.find("youtu.be/") != std::string::npos ||
+            lower.find("youtube.com/watch") != std::string::npos ||
+            lower.find("youtube.com/shorts") != std::string::npos ||
+            lower.find("youtube.com/live") != std::string::npos ||
+            lower.find("m.youtube.com/") != std::string::npos);
+}
+
+struct YouTubeQualityOption {
+    std::string label;
+    int height = 0;
+    std::string video_url;
+};
+
+struct YouTubeVideoInfo {
+    std::string original_url;
+    std::string title;
+    double duration = 0.0;
+    std::string audio_url;
+    std::vector<YouTubeQualityOption> qualities;
+    int selected_quality_idx = 0;
+    bool is_valid = false;
+};
+
+static std::string get_yt_resolve_script_path() {
+#ifdef _WIN32
+    char result[MAX_PATH];
+    DWORD count = GetModuleFileNameA(NULL, result, MAX_PATH);
+    if (count > 0) {
+        std::filesystem::path exe_p(result);
+        auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p1)) return p1.string();
+        auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p2)) return p2.string();
+    }
+    if (const char* appdata = std::getenv("APPDATA")) {
+        std::string p_user = std::string(appdata) + "\\vmp\\vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_user)) return p_user;
+    }
+#else
+    char result[PATH_MAX];
+    ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
+    if (count > 0) {
+        std::filesystem::path exe_p(std::string(result, count));
+        auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p1)) return p1.string();
+        auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p2)) return p2.string();
+    }
+    if (const char* home = std::getenv("HOME")) {
+        std::string p_user = std::string(home) + "/.local/share/vmp/vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_user)) return p_user;
+        std::string p_bin = std::string(home) + "/.local/bin/vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_bin)) return p_bin;
+    }
+    if (std::filesystem::exists("/usr/local/share/vmp/vmp_yt_resolve.py")) {
+        return "/usr/local/share/vmp/vmp_yt_resolve.py";
+    }
+#endif
+    return "";
+}
+
+static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
+    YouTubeVideoInfo info;
+    info.original_url = yt_url;
+    
+    std::string script_path = get_yt_resolve_script_path();
+    std::string cmd;
+    if (!script_path.empty()) {
+        cmd = "python3 \"" + script_path + "\" \"" + yt_url + "\" 2>/dev/null";
+    } else {
+        cmd = "python3 -c 'import sys,subprocess,json; u=sys.argv[1]; d=json.loads(subprocess.check_output([\"yt-dlp\",\"-J\",\"--no-warnings\",u])); "
+              "print(\"TITLE=\" + d.get(\"title\", \"YouTube Video\")); print(\"DURATION=\" + str(d.get(\"duration\", 0.0))); "
+              "a_u=\"\"; "
+              "for itag in [\"140\",\"251\",\"250\",\"249\",\"139\",\"234\"]: "
+              "  for f in d.get(\"formats\",[]): "
+              "    if str(f.get(\"format_id\"))==itag and f.get(\"url\"): a_u=f.get(\"url\"); break\n"
+              "  if a_u: break\n"
+              "print(\"AUDIO_URL=\" + a_u); "
+              "vf=[f for f in d.get(\"formats\",[]) if f.get(\"vcodec\")!=\"none\" and f.get(\"url\")]; "
+              "bh={}; "
+              "for f in vf: "
+              "  h=f.get(\"height\"); "
+              "  if h: bh.setdefault(h,[]).append(f)\n"
+              "for h in sorted(bh.keys(), reverse=True): "
+              "  c=bh[h]; "
+              "  def sc(x): "
+              "    fps=x.get(\"fps\") or 30.0; vc=str(x.get(\"vcodec\",\"\")); "
+              "    cs=3 if (\"avc1\" in vc if h<=1080 else (\"vp9\" in vc or \"vp09\" in vc)) else 1; return (fps,cs)\n"
+              "  bc=max(c, key=sc); fps_i=int(round(bc.get(\"fps\") or 30.0)); "
+              "  lbl=(\"8K\" if h>=4320 else (\"4K\" if h>=2160 else (\"1440p\" if h>=1440 else (\"1080p\" if h>=1080 else (\"720p\" if h>=720 else f\"{h}p\"))))); "
+              "  if fps_i>=45: lbl+=f\" {fps_i}fps\"; "
+              "  print(f\"QUALITY={lbl}|{h}|\" + bc.get(\"url\"))' \"" + yt_url + "\" 2>/dev/null";
+    }
+
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) return info;
+
+    char buffer[4096];
+    while (fgets(buffer, sizeof(buffer), pipe)) {
+        std::string line(buffer);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (line.rfind("TITLE=", 0) == 0) {
+            info.title = line.substr(6);
+        } else if (line.rfind("DURATION=", 0) == 0) {
+            try { info.duration = std::stod(line.substr(9)); } catch (...) {}
+        } else if (line.rfind("AUDIO_URL=", 0) == 0) {
+            info.audio_url = line.substr(10);
+        } else if (line.rfind("QUALITY=", 0) == 0) {
+            std::string q_str = line.substr(8);
+            size_t p1 = q_str.find('|');
+            if (p1 != std::string::npos) {
+                size_t p2 = q_str.find('|', p1 + 1);
+                if (p2 != std::string::npos) {
+                    std::string lbl = q_str.substr(0, p1);
+                    int h = 0;
+                    try { h = std::stoi(q_str.substr(p1 + 1, p2 - p1 - 1)); } catch (...) {}
+                    std::string u = q_str.substr(p2 + 1);
+                    YouTubeQualityOption opt;
+                    opt.label = lbl;
+                    opt.height = h;
+                    opt.video_url = u;
+                    info.qualities.push_back(opt);
+                }
+            }
+        }
+    }
+    pclose(pipe);
+
+    if (!info.qualities.empty()) {
+        info.is_valid = true;
+        info.selected_quality_idx = 0;
+        for (size_t i = 0; i < info.qualities.size(); i++) {
+            if (info.qualities[i].height == 1080) {
+                info.selected_quality_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    return info;
+}
+
+static std::vector<PlaylistChannel> parse_m3u_channels(const std::string& content) {
+    std::vector<PlaylistChannel> channels;
+    channels.reserve(2048);
+    std::istringstream stream(content);
+    std::string line;
+    PlaylistChannel current;
+    bool has_channel = false;
+
+    while (std::getline(stream, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.erase(line.begin());
+        if (line.empty()) continue;
+
+        if (line.rfind("#EXTINF:", 0) == 0) {
+            current = PlaylistChannel();
+            has_channel = true;
+
+            size_t grp_pos = line.find("group-title=\"");
+            if (grp_pos != std::string::npos) {
+                size_t start = grp_pos + 13;
+                size_t end = line.find("\"", start);
+                if (end != std::string::npos) {
+                    current.group = line.substr(start, end - start);
+                }
+            }
+
+            size_t comma = line.find_last_of(',');
+            if (comma != std::string::npos && comma + 1 < line.size()) {
+                current.name = line.substr(comma + 1);
+                while (!current.name.empty() && current.name.front() == ' ') current.name.erase(current.name.begin());
+                while (!current.name.empty() && current.name.back() == ' ') current.name.pop_back();
+            } else {
+                current.name = "Channel " + std::to_string(channels.size() + 1);
+            }
+        } else if (!line.empty() && line[0] != '#') {
+            current.url = line;
+            if (!has_channel) {
+                size_t last_slash = line.find_last_of("/\\");
+                current.name = (last_slash != std::string::npos && last_slash + 1 < line.size()) ?
+                               line.substr(last_slash + 1) : ("Stream " + std::to_string(channels.size() + 1));
+            }
+            channels.push_back(current);
+            has_channel = false;
+        }
+    }
+    return channels;
+}
+
+static std::string read_url_or_file(const std::string& path_or_url) {
+    if (path_or_url.rfind("http://", 0) == 0 || path_or_url.rfind("https://", 0) == 0) {
+        std::string cmd = "curl -s -L --max-time 15 \"" + path_or_url + "\" 2>/dev/null";
+        FILE* pipe = popen(cmd.c_str(), "r");
+        if (!pipe) return "";
+        std::string content;
+        char buf[8192];
+        while (fgets(buf, sizeof(buf), pipe)) {
+            content += buf;
+        }
+        pclose(pipe);
+        return content;
+    } else {
+        std::ifstream ifs(path_or_url);
+        if (!ifs) return "";
+        return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    }
 }
 
 static double g_scroll_y = 0.0;
@@ -232,9 +476,19 @@ static void framebuffer_size_callback(GLFWwindow* window, int width, int height)
     }
 }
 
+static std::string g_char_input_buffer = "";
+static std::mutex g_char_input_mutex;
+static void char_callback(GLFWwindow* window, unsigned int codepoint) {
+    (void)window;
+    if (codepoint >= 32 && codepoint <= 126) {
+        std::lock_guard<std::mutex> lock(g_char_input_mutex);
+        g_char_input_buffer += static_cast<char>(codepoint);
+    }
+}
+
 int main(int argc, char** argv) {
     std::cout << "============================================================" << std::endl;
-    std::cout << "      VMP ENGINE v0.0.2-beta - Video Max Player Platform    " << std::endl;
+    std::cout << "      VMP ENGINE " VMP_VERSION_STRING " - Video Max Player Platform    " << std::endl;
     std::cout << "  High-Performance | Audio Sync | HDR Shaders | Telemetry   " << std::endl;
     std::cout << "============================================================" << std::endl;
 
@@ -259,19 +513,26 @@ int main(int argc, char** argv) {
         } else if (arg == "--force-hw" || arg == "--vaapi") {
             setenv("VMP_HW_ACCEL", "vaapi", 1);
         } else if (arg == "--version" || arg == "-v") {
-            std::cout << "\nVMP v0.0.2-beta (Linux x86_64)" << std::endl;
+#if defined(_WIN32)
+            std::string platform = "Windows x64";
+#elif defined(__APPLE__)
+            std::string platform = "macOS";
+#else
+            std::string platform = "Linux x86_64";
+#endif
+            std::cout << "\nVMP " << VMP_VERSION_STRING << " (" << platform << ")" << std::endl;
             std::cout << "Ultra-Native High-Performance Video Max Player Engine" << std::endl;
-            std::cout << "Version: v0.0.2-beta (Beta Preview)" << std::endl;
-            std::cout << "Standard: C++20 | Optimizations: AVX2, FMA, LTO" << std::endl;
+            std::cout << "Version: " << VMP_VERSION_STRING << " (Beta Preview)" << std::endl;
+            std::cout << "Standard: C++23 | Optimizations: Native Hardware, LTO" << std::endl;
             std::cout << "Graphics: OpenGL 3.3 Core Profile | Audio: SDL2" << std::endl;
-            std::cout << "Decoders: FFmpeg libavcodec + VA-API / NVDEC + AVX2 Multi-Thread" << std::endl;
+            std::cout << "Decoders: FFmpeg libavcodec + VA-API / NVDEC / VideoToolbox + Multi-Thread" << std::endl;
             std::cout << "License: MIT" << std::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "\n[Usage]: vmp_engine [path_to_video_file] [options]" << std::endl;
-            std::cout << "         vmp_engine sample.mp4 --hw-accel <auto|vaapi|cuda|cpu>" << std::endl;
-            std::cout << "         vmp_engine sample.mp4 --export-stats report.json" << std::endl;
-            std::cout << "         vmp_engine --version" << std::endl;
+            std::cout << "\n[Usage]: VMP [path_to_video_file] [options]" << std::endl;
+            std::cout << "         VMP sample.mp4 --hw-accel <auto|vaapi|cuda|cpu>" << std::endl;
+            std::cout << "         VMP sample.mp4 --export-stats report.json" << std::endl;
+            std::cout << "         VMP --version" << std::endl;
             return 0;
         } else {
             if (is_image_file(arg)) {
@@ -305,6 +566,9 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#ifdef __APPLE__
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+#endif
 
     // Set window class and instance hints so that window managers and taskbars/panels (X11 & Wayland)
     // associate the window with vmp.desktop rather than defaulting to the window title ("VMP").
@@ -390,6 +654,7 @@ int main(int argc, char** argv) {
     glfwSetScrollCallback(window, scroll_callback);
     glfwSetDropCallback(window, drop_callback);
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+    glfwSetCharCallback(window, char_callback);
 
     ShaderRenderer renderer;
     if (!renderer.init_gl_shaders()) {
@@ -402,11 +667,31 @@ int main(int argc, char** argv) {
 
     bool is_fullscreen = false;
     int active_menu_idx = -1;
+    bool show_about_dialog = false;
+    bool show_network_dialog = false;
+    std::vector<PlaylistChannel> playlist_channels;
+    int current_channel_idx = 0;
+    bool show_playlist_panel = false;
+    float playlist_scroll_y = 0.0f;
+    std::string playlist_filter_query = "";
+    bool playlist_search_focused = false;
+    std::string network_url_input = "";
+    bool network_input_focused = true;
+    bool show_more_options_checked = false;
+    bool backspace_key_prev = false;
+    auto backspace_press_time = std::chrono::high_resolution_clock::now();
+    bool enter_key_prev = false;
+    bool v_key_prev = false;
     bool context_menu_active = false;
     float context_menu_x = 0.0f;
     float context_menu_y = 0.0f;
     int context_submenu_idx = -1;
     bool mouse_right_prev = false;
+    bool opened_from_gallery = false;
+    auto last_playback_start_time = std::chrono::high_resolution_clock::now();
+    YouTubeVideoInfo current_youtube_info;
+    bool is_youtube_active = false;
+    bool show_quality_menu = false;
 
     auto get_window_monitor_fn = [](GLFWwindow* win) -> GLFWmonitor* {
         int wx, wy, ww, wh;
@@ -466,6 +751,10 @@ int main(int argc, char** argv) {
 
     auto center_and_scale_window_fn = [&](int video_w, int video_h) {
         if (is_fullscreen || glfwGetWindowAttrib(window, GLFW_MAXIMIZED)) return; // Maintain fullscreen or maximized state if user has it active
+        if (opened_from_gallery) {
+            // Keep window size and position steady when playing from gallery to prevent window flickering / desktop exposure
+            return;
+        }
 
         GLFWmonitor* monitor = glfwGetPrimaryMonitor();
         if (!monitor) return;
@@ -515,8 +804,17 @@ int main(int argc, char** argv) {
         windowed_w = final_w;
         windowed_h = final_h;
 
-        glfwSetWindowSize(window, final_w, final_h);
-        glfwSetWindowPos(window, pos_x, pos_y);
+        int cur_w = 0, cur_h = 0;
+        glfwGetWindowSize(window, &cur_w, &cur_h);
+        int cur_x = 0, cur_y = 0;
+        glfwGetWindowPos(window, &cur_x, &cur_y);
+
+        if (cur_w != final_w || cur_h != final_h) {
+            glfwSetWindowSize(window, final_w, final_h);
+        }
+        if (cur_x != pos_x || cur_y != pos_y) {
+            glfwSetWindowPos(window, pos_x, pos_y);
+        }
 
         std::cout << "[VMP Engine] Window Centered & Scaled: Video Area " 
                   << final_video_w << "x" << final_video_h << " (Window " << final_w << "x" << final_h << " with Menu Bar) at (" 
@@ -527,6 +825,7 @@ int main(int argc, char** argv) {
     std::vector<SubtitleTrack> available_sub_tracks;
     int current_sub_track_idx = -1;
     auto last_resume_save = std::chrono::high_resolution_clock::now();
+    MprisManager mpris;
 
     // Lambda to load a file from playlist
     auto load_playlist_file_fn = [&](size_t idx) -> bool {
@@ -540,14 +839,22 @@ int main(int argc, char** argv) {
 
         std::string current_filepath = playlist_files[idx];
         std::string new_video_filename = current_filepath;
-        size_t last_slash = current_filepath.find_last_of("/\\");
-        if (last_slash != std::string::npos) {
-            new_video_filename = current_filepath.substr(last_slash + 1);
+        if (!playlist_channels.empty() && current_channel_idx >= 0 && current_channel_idx < static_cast<int>(playlist_channels.size())) {
+            new_video_filename = playlist_channels[current_channel_idx].name;
+        } else {
+            size_t last_slash = current_filepath.find_last_of("/\\");
+            if (last_slash != std::string::npos) {
+                new_video_filename = current_filepath.substr(last_slash + 1);
+            }
         }
         
         player.close_file();
-        renderer.clear_video_frame();
         thumb_gen.stop();
+        if (!is_youtube_url(current_filepath)) {
+            is_youtube_active = false;
+            show_quality_menu = false;
+            current_youtube_info = YouTubeVideoInfo{};
+        }
         
         if (!player.open_file(current_filepath)) {
             std::cerr << "[VMP Error] Could not load file: " << current_filepath << std::endl;
@@ -591,11 +898,14 @@ int main(int argc, char** argv) {
         }
         osd_notification_time = std::chrono::high_resolution_clock::now();
         
+        mpris.update_metadata(video_filename, player.get_duration());
+        mpris.update_playback_status("Playing");
+        last_playback_start_time = std::chrono::high_resolution_clock::now();
+        
         return true;
     };
 
-    auto open_folder_dialog_fn = [&]() -> std::string {
-        std::string cmd = "zenity --file-selection --directory --title=\"Select Folder with Videos - VMP Player\" 2>/dev/null";
+    auto run_dialog_cmd = [](const std::string& cmd) -> std::string {
         FILE* fp = popen(cmd.c_str(), "r");
         if (!fp) return "";
         char buf[1024];
@@ -610,20 +920,97 @@ int main(int argc, char** argv) {
         return res;
     };
 
-    auto open_file_dialog_fn = [&]() -> std::string {
-        std::string cmd = "zenity --file-selection --title=\"Select Video File - VMP Player\" --file-filter=\"Video Files | *.mp4 *.mkv *.webm *.avi *.mov *.flv *.ts *.wmv\" 2>/dev/null";
-        FILE* fp = popen(cmd.c_str(), "r");
-        if (!fp) return "";
-        char buf[1024];
-        std::string res = "";
-        if (fgets(buf, sizeof(buf), fp)) {
-            res = buf;
-            while (!res.empty() && (res.back() == '\n' || res.back() == '\r')) {
-                res.pop_back();
+    auto open_folder_dialog_fn = [&]() -> std::string {
+#ifdef _WIN32
+        char path[MAX_PATH] = "";
+        BROWSEINFOA bi = { 0 };
+        bi.lpszTitle = "Select Folder with Videos - VMP Player";
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+        if (pidl != 0) {
+            SHGetPathFromIDListA(pidl, path);
+            IMalloc* imalloc = 0;
+            if (SUCCEEDED(SHGetMalloc(&imalloc))) {
+                imalloc->Free(pidl);
+                imalloc->Release();
             }
+            return std::string(path);
         }
-        pclose(fp);
-        return res;
+        return "";
+#elif defined(__APPLE__)
+        std::string res = run_dialog_cmd("osascript -e 'POSIX path of (choose folder with prompt \"Select Folder with Videos - VMP Player\")' 2>/dev/null");
+        if (!res.empty()) return res;
+        return "";
+#else
+        if (system("which zenity >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("zenity --file-selection --directory --title=\"Select Folder with Videos - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        if (system("which kdialog >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("kdialog --getexistingdirectory . --title \"Select Folder with Videos - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        if (system("which qarma >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("qarma --file-selection --directory --title=\"Select Folder with Videos - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        return "";
+#endif
+    };
+
+    auto open_file_dialog_fn = [&]() -> std::string {
+#ifdef _WIN32
+        char filename[MAX_PATH] = "";
+        OPENFILENAMEA ofn;
+        ZeroMemory(&ofn, sizeof(ofn));
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = NULL;
+        ofn.lpstrFilter = "Media & Playlists\0*.mp4;*.mkv;*.webm;*.avi;*.mov;*.flv;*.ts;*.wmv;*.m4v;*.3gp;*.ogv;*.m2ts;*.m3u;*.m3u8\0All Files\0*.*\0";
+        ofn.lpstrFile = filename;
+        ofn.nMaxFile = MAX_PATH;
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+        ofn.lpstrTitle = "Select Video / Playlist - VMP Player";
+        if (GetOpenFileNameA(&ofn)) {
+            return std::string(filename);
+        }
+        return "";
+#elif defined(__APPLE__)
+        std::string res = run_dialog_cmd("osascript -e 'POSIX path of (choose file with prompt \"Select Video / Playlist - VMP Player\" of type {\"mp4\", \"mkv\", \"webm\", \"avi\", \"mov\", \"flv\", \"ts\", \"wmv\", \"m4v\", \"3gp\", \"ogv\", \"m2ts\", \"m3u\", \"m3u8\"})' 2>/dev/null");
+        if (!res.empty()) return res;
+        return "";
+#else
+        if (system("which zenity >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("zenity --file-selection --title=\"Select Video / Playlist - VMP Player\" --file-filter=\"Media & Playlists | *.mp4 *.mkv *.webm *.avi *.mov *.flv *.ts *.wmv *.m4v *.3gp *.ogv *.m2ts *.m3u *.m3u8\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        if (system("which kdialog >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("kdialog --getopenfilename . \"*.mp4 *.mkv *.webm *.avi *.mov *.flv *.ts *.wmv *.m4v *.3gp *.ogv *.m2ts *.m3u *.m3u8|Media & Playlists\" --title \"Select Video / Playlist - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        if (system("which qarma >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("qarma --file-selection --title=\"Select Video / Playlist - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        return "";
+#endif
+    };
+
+    auto open_url_dialog_fn = [&]() -> std::string {
+#ifdef __APPLE__
+        std::string res = run_dialog_cmd("osascript -e 'text returned of (display dialog \"Enter network stream URL (HTTP, HTTPS, RTSP, RTMP):\" default answer \"\" with title \"Open Network Stream - VMP Player\")' 2>/dev/null");
+        if (!res.empty()) return res;
+        return "";
+#else
+        if (system("which zenity >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("zenity --entry --title=\"Open Network Stream - VMP Player\" --text=\"Enter network stream URL (HTTP, HTTPS, RTSP, RTMP):\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        if (system("which kdialog >/dev/null 2>&1") == 0) {
+            std::string res = run_dialog_cmd("kdialog --inputbox \"Enter network stream URL (HTTP, HTTPS, RTSP, RTMP):\" --title \"Open Network Stream - VMP Player\" 2>/dev/null");
+            if (!res.empty()) return res;
+        }
+        return "";
+#endif
     };
 
     enum class AppState {
@@ -634,7 +1021,181 @@ int main(int argc, char** argv) {
     AppState app_state = AppState::WELCOME;
     std::string current_folder_path = "";
     std::vector<FolderMediaItem> folder_media_items;
-    int gallery_scroll_offset = 0;
+    float gallery_scroll_y = 0.0f;
+    float gallery_target_scroll_y = 0.0f;
+    bool gallery_is_dragging_scrollbar = false;
+    float gallery_drag_offset_y = 0.0f;
+    auto last_gallery_card_click_time = std::chrono::high_resolution_clock::time_point{};
+    int last_gallery_card_click_idx = -1;
+
+    auto play_channel_fn = [&](int ch_idx) {
+        if (ch_idx < 0 || ch_idx >= static_cast<int>(playlist_channels.size())) return;
+        current_channel_idx = ch_idx;
+        const auto& chan = playlist_channels[ch_idx];
+        std::cout << "[VMP Engine] Switching to channel [" << ch_idx + 1 << "]: " << chan.name << " (" << chan.url << ")" << std::endl;
+        playlist_files = { chan.url };
+        current_file_idx = 0;
+        opened_from_gallery = false;
+        osd_notification = chan.name;
+        osd_notification_time = std::chrono::high_resolution_clock::now();
+        load_playlist_file_fn(0);
+    };
+
+    auto submit_network_url_fn = [&](const std::string& raw_url) -> bool {
+        auto trim = [](std::string s) {
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+            return s;
+        };
+        std::string u = trim(raw_url);
+        if (u.empty()) return false;
+
+        std::string lower_u = u;
+        for (char& c : lower_u) c = std::tolower(static_cast<unsigned char>(c));
+
+        // 1. YouTube Video Support
+        if (is_youtube_url(u)) {
+            std::cout << "[VMP YouTube] Resolving YouTube URL: " << u << std::endl;
+            osd_notification = "جاري تحميل فيديو يوتيوب... / Resolving YouTube...";
+            osd_notification_time = std::chrono::high_resolution_clock::now();
+
+            auto info = resolve_youtube_stream(u);
+            if (info.is_valid && !info.qualities.empty()) {
+                current_youtube_info = std::move(info);
+                is_youtube_active = true;
+                show_quality_menu = false;
+                playlist_channels.clear();
+                show_playlist_panel = false;
+                playlist_files = { u };
+                current_file_idx = 0;
+                opened_from_gallery = false;
+                
+                const auto& sel_opt = current_youtube_info.qualities[current_youtube_info.selected_quality_idx];
+                player.close_file();
+                thumb_gen.stop();
+                if (player.open_file(sel_opt.video_url, current_youtube_info.audio_url)) {
+                    video_filename = current_youtube_info.title.empty() ? "YouTube Video" : current_youtube_info.title;
+                    video_size = "Streaming";
+                    video_date = "Online";
+                    app_state = AppState::PLAYING;
+                    player.start();
+                    osd_notification = "جودة الفيديو: " + sel_opt.label;
+                    osd_notification_time = std::chrono::high_resolution_clock::now();
+                    show_network_dialog = false;
+                    return true;
+                } else {
+                    osd_notification = "فشل تشغيل بث يوتيوب / Failed to stream";
+                    osd_notification_time = std::chrono::high_resolution_clock::now();
+                }
+            } else {
+                std::cerr << "[VMP Error] Failed to resolve YouTube URL: " << u << std::endl;
+                osd_notification = "فشل تحميل فيديو يوتيوب / Resolution failed";
+                osd_notification_time = std::chrono::high_resolution_clock::now();
+            }
+            show_network_dialog = false;
+            return false;
+        }
+
+        bool is_m3u = (lower_u.find(".m3u") != std::string::npos || lower_u.find(".m3u8") != std::string::npos);
+
+        if (is_m3u) {
+            std::cout << "[VMP Engine] Fetching & parsing playlist: " << u << std::endl;
+            std::string content = read_url_or_file(u);
+            if (!content.empty()) {
+                auto parsed = parse_m3u_channels(content);
+                if (!parsed.empty()) {
+                    std::cout << "[VMP Engine] Successfully loaded playlist with " << parsed.size() << " channels!" << std::endl;
+                    playlist_channels = std::move(parsed);
+                    current_channel_idx = 0;
+                    show_playlist_panel = true;
+                    playlist_filter_query.clear();
+                    playlist_scroll_y = 0.0f;
+
+                    playlist_files = { playlist_channels[0].url };
+                    current_file_idx = 0;
+                    opened_from_gallery = false;
+                    osd_notification = playlist_channels[0].name;
+                    osd_notification_time = std::chrono::high_resolution_clock::now();
+                    app_state = AppState::PLAYING;
+                    if (!load_playlist_file_fn(0)) {
+                        osd_notification = "Select a channel from playlist";
+                        osd_notification_time = std::chrono::high_resolution_clock::now();
+                    }
+                    show_network_dialog = false;
+                    return true;
+                }
+            }
+        }
+
+        playlist_channels.clear();
+        show_playlist_panel = false;
+        playlist_files = { u };
+        current_file_idx = 0;
+        opened_from_gallery = false;
+        if (load_playlist_file_fn(0)) {
+            app_state = AppState::PLAYING;
+        }
+        show_network_dialog = false;
+        return true;
+    };
+
+    auto switch_youtube_quality_fn = [&](int quality_idx) {
+        if (!is_youtube_active || quality_idx < 0 || quality_idx >= static_cast<int>(current_youtube_info.qualities.size())) return;
+        double current_time = player.get_current_time();
+        current_youtube_info.selected_quality_idx = quality_idx;
+        const auto& opt = current_youtube_info.qualities[quality_idx];
+        
+        std::cout << "[VMP YouTube] Switching to quality: " << opt.label << std::endl;
+        osd_notification = "جودة الفيديو: " + opt.label;
+        osd_notification_time = std::chrono::high_resolution_clock::now();
+
+        player.stop();
+        player.close_file();
+        if (player.open_file(opt.video_url, current_youtube_info.audio_url)) {
+            player.start();
+            player.seek_to_time(current_time);
+        }
+    };
+
+    auto handle_dialog_clicks_fn = [&](int win_w, int win_h, double mouse_x, double mouse_y) -> bool {
+        if (show_network_dialog) {
+            int hit = renderer.hit_test_network_dialog(win_w, win_h, mouse_x, mouse_y);
+            if (hit == 1) { // Play
+                submit_network_url_fn(network_url_input);
+            } else if (hit == 2 || hit == -1) { // Cancel or [X] or backdrop
+                show_network_dialog = false;
+            } else if (hit == 3) { // Input box
+                network_input_focused = true;
+            } else if (hit == 4) { // Show more options
+                show_more_options_checked = !show_more_options_checked;
+            } else if (hit >= 10 && hit <= 13) {
+                static const std::vector<std::string> ex_urls = {
+                    "https://iptv-org.github.io/iptv/index.m3u",
+                    "http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+                    "rtsp://server.example.org:8080/test.sdp",
+                    "http://www.example.com/stream.avi"
+                };
+                if (hit - 10 < static_cast<int>(ex_urls.size())) {
+                    network_url_input = ex_urls[hit - 10];
+                    network_input_focused = true;
+                }
+            } else if (hit == 0) {
+                network_input_focused = false;
+            }
+            return true;
+        }
+        if (show_about_dialog) {
+            int hit = renderer.hit_test_about_dialog(win_w, win_h, mouse_x, mouse_y);
+            if (hit == 1 || hit == -1) {
+                show_about_dialog = false;
+            } else if (hit == 2) {
+                int ret = system("xdg-open https://github.com/hamzabellouch/vmp >/dev/null 2>&1 &");
+                (void)ret;
+            }
+            return true;
+        }
+        return false;
+    };
 
     auto scan_folder_fn = [&](const std::string& dir_path) -> bool {
         current_folder_path = dir_path;
@@ -657,6 +1218,8 @@ int main(int argc, char** argv) {
                         FolderMediaItem item;
                         item.filepath = fpath;
                         item.filename = entry.path().filename().string();
+                        item.folder_name = entry.path().parent_path().filename().string();
+                        if (item.folder_name.empty()) item.folder_name = "Folder";
                         item.size_str = get_file_size_string(item.filepath);
                         item.date_str = get_file_date_string(item.filepath);
 
@@ -684,6 +1247,136 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto scan_all_system_videos_fn = [&]() -> bool {
+        current_folder_path = "ALL_VIDEOS";
+        for (auto& item : folder_media_items) {
+            if (item.thumb_tex != 0) {
+                glDeleteTextures(1, &item.thumb_tex);
+                item.thumb_tex = 0;
+            }
+        }
+        folder_media_items.clear();
+        playlist_files.clear();
+
+#ifdef _WIN32
+        const char* userprofile = std::getenv("USERPROFILE");
+        std::string home_dir = userprofile ? userprofile : "C:\\";
+
+        std::vector<std::string> search_roots = {
+            home_dir + "\\Videos",
+            home_dir + "\\Downloads",
+            home_dir + "\\Desktop",
+            home_dir + "\\Documents",
+            home_dir
+        };
+#else
+        const char* home_env = std::getenv("HOME");
+        std::string home_dir = home_env ? home_env : "/home";
+
+        std::vector<std::string> search_roots = {
+            home_dir + "/Videos",
+            home_dir + "/Downloads",
+            home_dir + "/Desktop",
+            home_dir + "/Movies",
+            home_dir + "/Documents",
+            home_dir
+        };
+
+        if (std::filesystem::exists("/media")) search_roots.push_back("/media");
+        if (std::filesystem::exists("/mnt")) search_roots.push_back("/mnt");
+#endif
+
+        std::unordered_set<std::string> visited_canonical_paths;
+        std::vector<std::string> found_video_paths;
+
+        auto should_skip_dir = [](const std::filesystem::path& p) -> bool {
+            std::string name = p.filename().string();
+            if (name.empty()) return false;
+            if (name[0] == '.') return true;
+            static const std::unordered_set<std::string> skip_names = {
+                "build", "node_modules", "CMakeFiles", "__pycache__", ".git", "venv", ".venv", "env"
+            };
+            return skip_names.count(name) > 0;
+        };
+
+        for (const auto& root_dir : search_roots) {
+            try {
+                if (!std::filesystem::exists(root_dir) || !std::filesystem::is_directory(root_dir)) {
+                    continue;
+                }
+
+                bool is_home_root = (root_dir == home_dir);
+                int max_depth = is_home_root ? 2 : 4;
+
+                for (auto it = std::filesystem::recursive_directory_iterator(root_dir, std::filesystem::directory_options::skip_permission_denied);
+                     it != std::filesystem::recursive_directory_iterator(); ++it) {
+                    
+                    if (it.depth() > max_depth) {
+                        it.pop();
+                        continue;
+                    }
+
+                    if (it->is_directory()) {
+                        if (should_skip_dir(it->path())) {
+                            it.disable_recursion_pending();
+                        }
+                        continue;
+                    }
+
+                    if (it->is_regular_file()) {
+                        std::string fpath = it->path().string();
+                        if (is_video_file(fpath)) {
+                            std::string canonical_str = fpath;
+                            try {
+                                canonical_str = std::filesystem::canonical(it->path()).string();
+                            } catch (...) {
+                                canonical_str = fpath;
+                            }
+                            if (visited_canonical_paths.insert(canonical_str).second) {
+                                found_video_paths.push_back(fpath);
+                            }
+                        }
+                    }
+                }
+            } catch (...) {
+            }
+        }
+
+        for (const auto& fpath : found_video_paths) {
+            FolderMediaItem item;
+            item.filepath = fpath;
+            std::filesystem::path p(fpath);
+            item.filename = p.filename().string();
+            item.folder_name = p.parent_path().filename().string();
+            if (item.folder_name.empty()) item.folder_name = "Home";
+            item.size_str = get_file_size_string(item.filepath);
+            item.date_str = get_file_date_string(item.filepath);
+
+            std::vector<uint8_t> thumb_rgb;
+            int tw = 0, th = 0;
+            extract_media_metadata_and_thumb(item.filepath, item.duration_str, item.duration_sec, thumb_rgb, tw, th);
+            if (!thumb_rgb.empty()) {
+                item.thumb_tex = ShaderRenderer::create_rgb_texture(thumb_rgb.data(), tw, th);
+                item.thumb_w = tw;
+                item.thumb_h = th;
+            }
+            folder_media_items.push_back(item);
+        }
+
+        std::sort(folder_media_items.begin(), folder_media_items.end(), [](const FolderMediaItem& a, const FolderMediaItem& b) {
+            if (a.folder_name != b.folder_name) {
+                return a.folder_name < b.folder_name;
+            }
+            return a.filename < b.filename;
+        });
+
+        for (const auto& item : folder_media_items) {
+            playlist_files.push_back(item.filepath);
+        }
+
+        return !folder_media_items.empty();
+    };
+
     if (!playlist_files.empty()) {
         std::string first_arg = playlist_files[0];
         if (std::filesystem::is_directory(first_arg)) {
@@ -694,20 +1387,49 @@ int main(int argc, char** argv) {
                 return 1;
             }
         } else {
-            if (load_playlist_file_fn(0)) {
-                app_state = AppState::PLAYING;
-            } else {
-                std::cerr << "[VMP Error] Failed to open video file: " << first_arg << std::endl;
+            if (!submit_network_url_fn(first_arg)) {
+                std::cerr << "[VMP Error] Failed to open media: " << first_arg << std::endl;
                 return 1;
             }
         }
+    } else {
+        app_state = AppState::WELCOME;
     }
 
-    float current_zoom = 1.0f;
-    float pan_x = 0.0f;
-    float pan_y = 0.0f;
-    bool hdr_toggle = false;
+    ConfigManager& config = ConfigManager::get_instance();
+    bool hdr_toggle = config.get_bool("video", "hdr_tone_mapping", false);
     renderer.set_hdr_tone_mapping(hdr_toggle);
+    bool vsync_enabled = config.get_bool("video", "vsync", true);
+    glfwSwapInterval(vsync_enabled ? 1 : 0);
+    float initial_vol = config.get_float("audio", "volume", 1.0f);
+    player.set_volume(initial_vol);
+    if (config.get_bool("audio", "muted", false)) {
+        player.toggle_mute();
+    }
+
+    mpris.init({
+        /* on_play */ [&]() { player.set_paused(false); mpris.update_playback_status("Playing"); },
+        /* on_pause */ [&]() { player.set_paused(true); mpris.update_playback_status("Paused"); },
+        /* on_play_pause */ [&]() { player.toggle_pause(); mpris.update_playback_status(player.is_paused() ? "Paused" : "Playing"); },
+        /* on_stop */ [&]() { player.stop(); mpris.update_playback_status("Stopped"); app_state = AppState::WELCOME; },
+        /* on_next */ [&]() {
+            if (current_file_idx + 1 < playlist_files.size()) {
+                current_file_idx++;
+                load_playlist_file_fn(current_file_idx);
+            }
+        },
+        /* on_prev */ [&]() {
+            if (current_file_idx > 0) {
+                current_file_idx--;
+                load_playlist_file_fn(current_file_idx);
+            }
+        },
+        /* on_seek_relative */ [&](double offset) { player.seek_relative(offset); },
+        /* on_seek_absolute */ [&](double pos) { player.seek_to_time(pos); },
+        /* on_set_volume */ [&](float vol) { player.set_volume(vol); config.set_float("audio", "volume", vol); },
+        /* on_raise */ [&]() { glfwFocusWindow(window); },
+        /* on_quit */ [&]() { glfwSetWindowShouldClose(window, GLFW_TRUE); }
+    });
 
     auto last_title_update = std::chrono::high_resolution_clock::now();
     auto start_time_global = std::chrono::high_resolution_clock::now();
@@ -720,9 +1442,15 @@ int main(int argc, char** argv) {
     bool p_pressed_prev = false;
     bool w_pressed_prev = false;
     bool v_pressed_prev = false;
-    bool vsync_enabled = true;
+    bool ctrl_n_pressed_prev = false;
     bool left_pressed_prev = false;
     bool right_pressed_prev = false;
+    bool up_pressed_prev = false;
+    bool down_pressed_prev = false;
+    auto vol_up_press_start = std::chrono::high_resolution_clock::now();
+    auto vol_down_press_start = std::chrono::high_resolution_clock::now();
+    auto last_vol_up_time = std::chrono::high_resolution_clock::now();
+    auto last_vol_down_time = std::chrono::high_resolution_clock::now();
     bool j_pressed_prev = false;
     bool k_pressed_prev = false;
     bool o_pressed_prev = false;
@@ -750,6 +1478,7 @@ int main(int argc, char** argv) {
     auto last_video_click_time = std::chrono::high_resolution_clock::time_point{};
 
     while (!glfwWindowShouldClose(window)) {
+        mpris.update();
         int width, height;
         glfwGetFramebufferSize(window, &width, &height);
         if (width > 0 && height > 0) {
@@ -792,19 +1521,24 @@ int main(int argc, char** argv) {
                 case VlcMenuAction::MEDIA_OPEN_FILE: {
                     std::string file = open_file_dialog_fn();
                     if (!file.empty()) {
-                        playlist_files = { file };
-                        current_file_idx = 0;
-                        if (load_playlist_file_fn(0)) {
-                            app_state = AppState::PLAYING;
-                        }
+                        submit_network_url_fn(file);
                     }
+                    break;
+                }
+                case VlcMenuAction::MEDIA_OPEN_URL: {
+                    show_network_dialog = true;
+                    network_input_focused = true;
+                    active_menu_idx = -1;
+                    context_menu_active = false;
                     break;
                 }
                 case VlcMenuAction::MEDIA_OPEN_FOLDER: {
                     std::string dir = open_folder_dialog_fn();
                     if (!dir.empty()) {
                         if (scan_folder_fn(dir)) {
-                            gallery_scroll_offset = 0;
+                            gallery_scroll_y = 0.0f;
+                            gallery_target_scroll_y = 0.0f;
+                            gallery_is_dragging_scrollbar = false;
                             app_state = AppState::FOLDER_GALLERY;
                         }
                     }
@@ -840,17 +1574,34 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case VlcMenuAction::AUDIO_VOL_UP: {
-                    osd_notification = "Volume: +10%";
+                    float cur_vol = player.get_volume();
+                    float new_vol = std::min(1.5f, cur_vol + 0.05f);
+                    player.set_volume(new_vol);
+                    int vol_pct = static_cast<int>(std::round(new_vol * 100));
+                    std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                    osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
                     osd_notification_time = now;
                     break;
                 }
                 case VlcMenuAction::AUDIO_VOL_DOWN: {
-                    osd_notification = "Volume: -10%";
+                    float cur_vol = player.get_volume();
+                    float new_vol = std::max(0.0f, cur_vol - 0.05f);
+                    player.set_volume(new_vol);
+                    int vol_pct = static_cast<int>(std::round(new_vol * 100));
+                    std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                    osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
                     osd_notification_time = now;
                     break;
                 }
                 case VlcMenuAction::AUDIO_MUTE: {
-                    osd_notification = "Audio Mute Toggled";
+                    player.toggle_mute();
+                    if (player.is_muted()) {
+                        osd_notification = "Mute: ON 🔇";
+                    } else {
+                        int vol_pct = static_cast<int>(std::round(player.get_volume() * 100));
+                        std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                        osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
+                    }
                     osd_notification_time = now;
                     break;
                 }
@@ -902,14 +1653,18 @@ int main(int argc, char** argv) {
                 case VlcMenuAction::VIEW_GALLERY: {
                     if (!folder_media_items.empty()) {
                         app_state = AppState::FOLDER_GALLERY;
+                    } else if (scan_all_system_videos_fn()) {
+                        app_state = AppState::FOLDER_GALLERY;
                     } else {
                         app_state = AppState::WELCOME;
                     }
                     break;
                 }
                 case VlcMenuAction::HELP_ABOUT: {
-                    osd_notification = "VMP v0.0.2-beta - Video Max Player";
-                    osd_notification_time = now;
+                    show_about_dialog = true;
+                    active_menu_idx = -1;
+                    context_menu_active = false;
+                    context_submenu_idx = -1;
                     break;
                 }
                 default:
@@ -945,7 +1700,7 @@ int main(int argc, char** argv) {
 
                 context_menu_active = false;
                 context_submenu_idx = -1;
-                return true;
+                return false;
             }
 
             if (is_fullscreen) return false;
@@ -969,13 +1724,122 @@ int main(int argc, char** argv) {
                     return true;
                 }
                 active_menu_idx = -1;
-                return true;
+                return false;
             }
             return false;
         };
 
+        // Handle in-dialog input when Open Network Stream modal is active
+        if (show_network_dialog) {
+            last_user_activity = now;
+            // 1. Text codepoint input
+            if (network_input_focused) {
+                std::lock_guard<std::mutex> lock(g_char_input_mutex);
+                if (!g_char_input_buffer.empty()) {
+                    network_url_input += g_char_input_buffer;
+                    g_char_input_buffer.clear();
+                }
+            }
+
+            // 2. Backspace
+            bool bs_down = (glfwGetKey(window, GLFW_KEY_BACKSPACE) == GLFW_PRESS);
+            if (bs_down && !backspace_key_prev) {
+                if (network_input_focused && !network_url_input.empty()) {
+                    network_url_input.pop_back();
+                }
+                backspace_press_time = now;
+                backspace_key_prev = true;
+            } else if (bs_down && backspace_key_prev) {
+                double dt = std::chrono::duration<double>(now - backspace_press_time).count();
+                if (dt > 0.40) {
+                    if (network_input_focused && !network_url_input.empty()) {
+                        network_url_input.pop_back();
+                    }
+                    backspace_press_time = now - std::chrono::milliseconds(360);
+                }
+            } else if (!bs_down) {
+                backspace_key_prev = false;
+            }
+
+            // 3. Paste (Ctrl+V)
+            bool ctrl_down = (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+            bool v_down = (glfwGetKey(window, GLFW_KEY_V) == GLFW_PRESS);
+            if (ctrl_down && v_down && !v_key_prev) {
+                if (network_input_focused) {
+                    const char* clip = glfwGetClipboardString(window);
+                    if (clip) {
+                        for (const char* p = clip; *p; ++p) {
+                            if (*p >= 32 && *p <= 126) {
+                                network_url_input += *p;
+                            }
+                        }
+                    }
+                }
+                v_key_prev = true;
+            } else if (!v_down || !ctrl_down) {
+                v_key_prev = false;
+            }
+
+            // 4. Enter / KP_Enter -> Play Stream!
+            bool enter_down = (glfwGetKey(window, GLFW_KEY_ENTER) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_KP_ENTER) == GLFW_PRESS);
+            if (enter_down && !enter_key_prev) {
+                submit_network_url_fn(network_url_input);
+                enter_key_prev = true;
+            } else if (!enter_down) {
+                enter_key_prev = false;
+            }
+
+            // 5. Escape -> Close Dialog
+            if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+                show_network_dialog = false;
+            }
+        } else if (show_playlist_panel && playlist_search_focused) {
+            last_user_activity = now;
+            // 1. Text codepoint input for playlist search filter
+            {
+                std::lock_guard<std::mutex> lock(g_char_input_mutex);
+                if (!g_char_input_buffer.empty()) {
+                    playlist_filter_query += g_char_input_buffer;
+                    playlist_scroll_y = 0.0f;
+                    g_char_input_buffer.clear();
+                }
+            }
+
+            // 2. Backspace
+            bool bs_down = (glfwGetKey(window, GLFW_KEY_BACKSPACE) == GLFW_PRESS);
+            if (bs_down && !backspace_key_prev) {
+                if (!playlist_filter_query.empty()) {
+                    playlist_filter_query.pop_back();
+                    playlist_scroll_y = 0.0f;
+                }
+                backspace_press_time = now;
+                backspace_key_prev = true;
+            } else if (bs_down && backspace_key_prev) {
+                double dt = std::chrono::duration<double>(now - backspace_press_time).count();
+                if (dt > 0.40) {
+                    if (!playlist_filter_query.empty()) {
+                        playlist_filter_query.pop_back();
+                        playlist_scroll_y = 0.0f;
+                    }
+                    backspace_press_time = now - std::chrono::milliseconds(360);
+                }
+            } else if (!bs_down) {
+                backspace_key_prev = false;
+            }
+
+            // 3. Escape or Enter -> unfocus search
+            if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_ENTER) == GLFW_PRESS) {
+                playlist_search_focused = false;
+            }
+        } else {
+            std::lock_guard<std::mutex> lock(g_char_input_mutex);
+            g_char_input_buffer.clear();
+        }
+
+        bool is_typing_active = show_network_dialog || (show_playlist_panel && playlist_search_focused);
+
         // Global Fullscreen Toggle Key Handler (F, F11, Alt+Enter)
-        bool f_key_pressed = (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || 
+        bool f_key_pressed = !is_typing_active && (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || 
                               glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS ||
                               ((glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS) && glfwGetKey(window, GLFW_KEY_ENTER) == GLFW_PRESS));
         if (f_key_pressed && !f_pressed_prev) {
@@ -997,7 +1861,9 @@ int main(int argc, char** argv) {
         for (const auto& d_path : dropped_to_process) {
             if (std::filesystem::is_directory(d_path)) {
                 if (scan_folder_fn(d_path)) {
-                    gallery_scroll_offset = 0;
+                    gallery_scroll_y = 0.0f;
+                    gallery_target_scroll_y = 0.0f;
+                    gallery_is_dragging_scrollbar = false;
                     app_state = AppState::FOLDER_GALLERY;
                 }
             } else {
@@ -1028,26 +1894,21 @@ int main(int argc, char** argv) {
                     std::cout << "\n[VMP Engine] Dropped file is an image: " << d_path 
                               << " (rejected: VMP is dedicated to video only)." << std::endl;
                 } else {
-                    playlist_files = { d_path };
-                    current_file_idx = 0;
-                    if (load_playlist_file_fn(0)) {
-                        app_state = AppState::PLAYING;
-                    } else {
-                        osd_notification = "Failed to load video file";
-                        osd_notification_time = now;
-                    }
+                    submit_network_url_fn(d_path);
                     last_user_activity = now;
                 }
             }
         }
 
         // Open Folder dialog shortcut (Ctrl+O or O)
-        bool o_pressed_now = (glfwGetKey(window, GLFW_KEY_O) == GLFW_PRESS);
+        bool o_pressed_now = !show_network_dialog && (glfwGetKey(window, GLFW_KEY_O) == GLFW_PRESS);
         if (o_pressed_now && !o_pressed_prev) {
             std::string dir = open_folder_dialog_fn();
             if (!dir.empty()) {
                 if (scan_folder_fn(dir)) {
-                    gallery_scroll_offset = 0;
+                    gallery_scroll_y = 0.0f;
+                    gallery_target_scroll_y = 0.0f;
+                    gallery_is_dragging_scrollbar = false;
                     app_state = AppState::FOLDER_GALLERY;
                 } else {
                     osd_notification = "No media files in folder";
@@ -1060,8 +1921,21 @@ int main(int argc, char** argv) {
             o_pressed_prev = false;
         }
 
+        // Open Network Stream dialog shortcut (Ctrl+N)
+        bool ctrl_held_stream = (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS);
+        bool n_pressed_stream = (glfwGetKey(window, GLFW_KEY_N) == GLFW_PRESS);
+        if (ctrl_held_stream && n_pressed_stream && !ctrl_n_pressed_prev) {
+            show_network_dialog = true;
+            network_input_focused = true;
+            active_menu_idx = -1;
+            context_menu_active = false;
+            ctrl_n_pressed_prev = true;
+        } else if (!n_pressed_stream || !ctrl_held_stream) {
+            ctrl_n_pressed_prev = false;
+        }
+
         // Toggle Folder Gallery shortcut (G key)
-        bool g_pressed_now = (glfwGetKey(window, GLFW_KEY_G) == GLFW_PRESS);
+        bool g_pressed_now = !show_network_dialog && (glfwGetKey(window, GLFW_KEY_G) == GLFW_PRESS);
         if (g_pressed_now && !g_pressed_prev) {
             if (!folder_media_items.empty()) {
                 if (app_state == AppState::PLAYING) {
@@ -1071,6 +1945,11 @@ int main(int argc, char** argv) {
                     app_state = AppState::PLAYING;
                     player.set_paused(false);
                 }
+            } else if (scan_all_system_videos_fn()) {
+                if (app_state == AppState::PLAYING) {
+                    player.set_paused(true);
+                }
+                app_state = AppState::FOLDER_GALLERY;
             }
             g_pressed_prev = true;
         } else if (!g_pressed_now) {
@@ -1079,47 +1958,53 @@ int main(int argc, char** argv) {
 
         // Mouse scroll in Gallery mode
         if (app_state == AppState::FOLDER_GALLERY) {
+            auto geom = ShaderRenderer::get_gallery_geometry(width, height, folder_media_items.size(), gallery_scroll_y, is_fullscreen);
             if (std::abs(g_scroll_y) > 0.01) {
-                float pad_x = 24.0f;
-                float gap_x = 18.0f;
-                float avail_w = static_cast<float>(width) - 2.0f * pad_x;
-                int num_cols = std::max(2, std::min(6, static_cast<int>((avail_w + gap_x) / 240.0f)));
-                int num_rows = (static_cast<int>(folder_media_items.size()) + num_cols - 1) / num_cols;
-
-                if (g_scroll_y > 0) gallery_scroll_offset = std::max(0, gallery_scroll_offset - 1);
-                else gallery_scroll_offset = std::min(std::max(0, num_rows - 1), gallery_scroll_offset + 1);
+                gallery_target_scroll_y -= static_cast<float>(g_scroll_y) * 110.0f;
+                gallery_target_scroll_y = std::clamp(gallery_target_scroll_y, 0.0f, geom.max_scroll_y);
                 g_scroll_y = 0.0;
+            }
+            if (!gallery_is_dragging_scrollbar) {
+                gallery_scroll_y += (gallery_target_scroll_y - gallery_scroll_y) * 0.28f;
+                if (std::abs(gallery_target_scroll_y - gallery_scroll_y) < 0.5f) {
+                    gallery_scroll_y = gallery_target_scroll_y;
+                }
             }
         }
 
         // Handle Welcome Screen
         if (app_state == AppState::WELCOME) {
-            float scale = std::clamp(std::min(static_cast<float>(width) / 1280.0f, static_cast<float>(height) / 720.0f), 0.85f, 2.0f);
-            float card_w = std::min(static_cast<float>(width) - 40.0f, 680.0f * scale);
-            float card_h = std::min(static_cast<float>(height) - 40.0f, 380.0f * scale);
-            float card_x = (static_cast<float>(width) - card_w) / 2.0f;
-            float card_y = (static_cast<float>(height) - card_h) / 2.0f;
-
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
                 if (!mouse_left_prev) {
-                    if (check_vlc_menu_click_fn()) {
+                    if (handle_dialog_clicks_fn(width, height, mx, my)) {
+                        // Handled by modal dialog
+                    } else if (check_vlc_menu_click_fn()) {
                         // Handled by VLC menu bar
                     } else {
-                        float btn_w = 200.0f * scale;
-                        float btn_h = 36.0f * scale;
-                        float btn_x = card_x + (card_w - btn_w) / 2.0f;
-                        float btn_y = card_y + card_h - (60.0f * scale);
-
-                        bool clicked_btn = (mx >= btn_x && mx <= btn_x + btn_w && my >= btn_y && my <= btn_y + btn_h);
-                        bool clicked_card = (mx >= card_x && mx <= card_x + card_w && my >= card_y && my <= card_y + card_h);
-
-                        if (clicked_btn || clicked_card) {
+                        int hit = ShaderRenderer::hit_test_welcome_screen(width, height, mx, my, is_fullscreen);
+                        if (hit == 1) {
+                            // Capsule 1: Select Folder
                             std::string dir = open_folder_dialog_fn();
                             if (!dir.empty()) {
                                 if (scan_folder_fn(dir)) {
-                                    gallery_scroll_offset = 0;
+                                    gallery_scroll_y = 0.0f;
+                                    gallery_target_scroll_y = 0.0f;
+                                    gallery_is_dragging_scrollbar = false;
                                     app_state = AppState::FOLDER_GALLERY;
                                 }
+                            }
+                        } else if (hit == 2) {
+                            // Capsule 2: Show Videos
+                            if (!folder_media_items.empty() && current_folder_path == "ALL_VIDEOS") {
+                                gallery_scroll_y = 0.0f;
+                                gallery_target_scroll_y = 0.0f;
+                                gallery_is_dragging_scrollbar = false;
+                                app_state = AppState::FOLDER_GALLERY;
+                            } else if (scan_all_system_videos_fn()) {
+                                gallery_scroll_y = 0.0f;
+                                gallery_target_scroll_y = 0.0f;
+                                gallery_is_dragging_scrollbar = false;
+                                app_state = AppState::FOLDER_GALLERY;
                             }
                         } else {
                             // Double-click on background area toggles fullscreen
@@ -1138,7 +2023,7 @@ int main(int argc, char** argv) {
                 mouse_left_prev = false;
             }
 
-            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+            if (!show_about_dialog && !show_network_dialog && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
                 if (!mouse_right_prev) {
                     active_menu_idx = -1;
                     context_menu_active = true;
@@ -1151,7 +2036,7 @@ int main(int argc, char** argv) {
                 mouse_right_prev = false;
             }
 
-            renderer.render_welcome_screen(width, height, mx, my);
+            renderer.render_welcome_screen(width, height, mx, my, is_fullscreen);
             if (!is_fullscreen) {
                 renderer.render_vlc_menu_bar(width, height, mx, my, active_menu_idx, 1.0f);
                 if (active_menu_idx >= 0) {
@@ -1161,11 +2046,22 @@ int main(int argc, char** argv) {
             if (context_menu_active) {
                 renderer.render_vlc_context_menu(width, height, mx, my, context_menu_x, context_menu_y, context_submenu_idx);
             }
+            if (show_about_dialog) {
+                renderer.render_about_dialog(width, height, mx, my);
+            }
+            if (show_network_dialog) {
+                double now_sec = std::chrono::duration<double>(now.time_since_epoch()).count();
+                renderer.render_network_dialog(width, height, mx, my, network_url_input, network_input_focused, show_more_options_checked, now_sec);
+            }
             glfwSwapBuffers(window);
             glfwPollEvents();
 
             if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-                if (context_menu_active) {
+                if (show_network_dialog) {
+                    show_network_dialog = false;
+                } else if (show_about_dialog) {
+                    show_about_dialog = false;
+                } else if (context_menu_active) {
                     context_menu_active = false;
                     context_submenu_idx = -1;
                 } else if (active_menu_idx >= 0) {
@@ -1181,67 +2077,83 @@ int main(int argc, char** argv) {
 
         // Handle Folder Media Gallery
         if (app_state == AppState::FOLDER_GALLERY) {
+            auto geom = ShaderRenderer::get_gallery_geometry(width, height, folder_media_items.size(), gallery_scroll_y, is_fullscreen);
+
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
                 if (!mouse_left_prev) {
-                    if (check_vlc_menu_click_fn()) {
+                    if (handle_dialog_clicks_fn(width, height, mx, my)) {
+                        // Handled by modal dialog
+                    } else if (check_vlc_menu_click_fn()) {
                         // Handled by VLC menu bar
-                    } else {
-                        // Check "SELECT FOLDER" button on top right (adjusted below menu bar if not fullscreen)
-                        float menu_bar_h = is_fullscreen ? 0.0f : 28.0f;
-                        float header_y = menu_bar_h;
-                        float header_h = 56.0f;
-                        float chg_btn_w = 170.0f;
-                        float chg_btn_h = 32.0f;
-                        float chg_btn_x = width - chg_btn_w - 24.0f;
-                        float chg_btn_y = header_y + 12.0f;
-                        if (mx >= chg_btn_x && mx <= chg_btn_x + chg_btn_w && my >= chg_btn_y && my <= chg_btn_y + chg_btn_h) {
-                            std::string dir = open_folder_dialog_fn();
-                            if (!dir.empty()) {
-                                if (scan_folder_fn(dir)) {
-                                    gallery_scroll_offset = 0;
-                                }
+                    } else if (mx >= (width - 170.0f - 24.0f) && mx <= (width - 24.0f) &&
+                               my >= (geom.header_y + 12.0f) && my <= (geom.header_y + 44.0f)) {
+                        // Prioritize "SELECT FOLDER" button on top right (immediate single-click response)
+                        active_menu_idx = -1;
+                        context_menu_active = false;
+                        std::string dir = open_folder_dialog_fn();
+                        if (!dir.empty()) {
+                            if (scan_folder_fn(dir)) {
+                                gallery_scroll_y = 0.0f;
+                                gallery_target_scroll_y = 0.0f;
+                                gallery_is_dragging_scrollbar = false;
                             }
+                        }
+                    } else if (geom.max_scroll_y > 0.0f && mx >= geom.sbar_x - 8.0f && mx <= width &&
+                               my >= geom.sbar_track_y && my <= geom.sbar_track_y + geom.sbar_track_h) {
+                        // Click on Right-Side Scrollbar
+                        gallery_is_dragging_scrollbar = true;
+                        if (my >= geom.thumb_y_bar && my <= geom.thumb_y_bar + geom.thumb_h_bar) {
+                            gallery_drag_offset_y = static_cast<float>(my) - geom.thumb_y_bar;
                         } else {
-                            // Responsive grid hit-testing
-                            float grid_top = header_y + header_h + 16.0f;
-                            float pad_x = 24.0f;
-                            float gap_x = 18.0f;
-                            float gap_y = 20.0f;
-                            float avail_w = static_cast<float>(width) - 2.0f * pad_x;
+                            // Click on track: jump thumb center to click position
+                            float new_thumb_y = static_cast<float>(my) - geom.thumb_h_bar * 0.5f;
+                            float pct = (geom.sbar_track_h > geom.thumb_h_bar) ?
+                                        (new_thumb_y - geom.sbar_track_y) / (geom.sbar_track_h - geom.thumb_h_bar) : 0.0f;
+                            gallery_target_scroll_y = std::clamp(pct * geom.max_scroll_y, 0.0f, geom.max_scroll_y);
+                            gallery_scroll_y = gallery_target_scroll_y;
+                            gallery_drag_offset_y = geom.thumb_h_bar * 0.5f;
+                        }
+                    } else {
+                        // Responsive grid hit-testing: play video immediately on single click!
+                        for (size_t i = 0; i < folder_media_items.size(); i++) {
+                            int r = static_cast<int>(i) / geom.num_cols;
+                            int c = static_cast<int>(i) % geom.num_cols;
+                            float card_x = geom.pad_x + static_cast<float>(c) * (geom.card_w + geom.gap_x);
+                            float card_y = geom.grid_top + static_cast<float>(r) * (geom.card_h + geom.gap_y) - gallery_scroll_y;
 
-                            int num_cols = std::max(2, std::min(6, static_cast<int>((avail_w + gap_x) / 240.0f)));
-                            float card_w = (avail_w - (num_cols - 1) * gap_x) / num_cols;
-                            float thumb_h = card_w * (9.0f / 16.0f);
-                            float text_h = 44.0f;
-                            float card_h = thumb_h + text_h;
+                            // Only test visible cards below header
+                            if (card_y + geom.card_h < geom.grid_top || card_y > height) continue;
 
-                            for (size_t i = 0; i < folder_media_items.size(); i++) {
-                                int r = static_cast<int>(i) / num_cols;
-                                int c = static_cast<int>(i) % num_cols;
-                                int row_on_screen = r - gallery_scroll_offset;
-                                if (row_on_screen < 0) continue;
-
-                                float card_x = pad_x + c * (card_w + gap_x);
-                                float card_y = grid_top + row_on_screen * (card_h + gap_y);
-                                if (card_y + card_h > height + 50.0f) break;
-
-                                if (mx >= card_x && mx <= card_x + card_w && my >= card_y && my <= card_y + card_h) {
-                                    current_file_idx = i;
-                                    if (load_playlist_file_fn(current_file_idx)) {
-                                        app_state = AppState::PLAYING;
-                                    }
-                                    break;
+                            if (mx >= card_x && mx <= card_x + geom.card_w &&
+                                my >= std::max(geom.grid_top, card_y) && my <= std::min(static_cast<float>(height), card_y + geom.card_h)) {
+                                
+                                // SINGLE CLICK: Instantly play video from inside VMP gallery
+                                current_file_idx = i;
+                                opened_from_gallery = true;
+                                active_menu_idx = -1;
+                                context_menu_active = false;
+                                if (load_playlist_file_fn(current_file_idx)) {
+                                    app_state = AppState::PLAYING;
                                 }
+                                break;
                             }
                         }
                     }
                     mouse_left_prev = true;
+                } else if (gallery_is_dragging_scrollbar) {
+                    // Continuous dragging while mouse button is held
+                    float new_thumb_y = static_cast<float>(my) - gallery_drag_offset_y;
+                    float pct = (geom.sbar_track_h > geom.thumb_h_bar) ?
+                                (new_thumb_y - geom.sbar_track_y) / (geom.sbar_track_h - geom.thumb_h_bar) : 0.0f;
+                    gallery_target_scroll_y = std::clamp(pct * geom.max_scroll_y, 0.0f, geom.max_scroll_y);
+                    gallery_scroll_y = gallery_target_scroll_y;
                 }
             } else if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_RELEASE) {
+                gallery_is_dragging_scrollbar = false;
                 mouse_left_prev = false;
             }
 
-            if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+            if (!show_about_dialog && !show_network_dialog && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
                 if (!mouse_right_prev) {
                     active_menu_idx = -1;
                     context_menu_active = true;
@@ -1254,7 +2166,7 @@ int main(int argc, char** argv) {
                 mouse_right_prev = false;
             }
 
-            renderer.render_folder_gallery(width, height, mx, my, current_folder_path, folder_media_items, gallery_scroll_offset, is_fullscreen);
+            renderer.render_folder_gallery(width, height, mx, my, current_folder_path, folder_media_items, gallery_scroll_y, is_fullscreen, gallery_is_dragging_scrollbar);
             if (!is_fullscreen) {
                 renderer.render_vlc_menu_bar(width, height, mx, my, active_menu_idx, 1.0f);
                 if (active_menu_idx >= 0) {
@@ -1264,11 +2176,22 @@ int main(int argc, char** argv) {
             if (context_menu_active) {
                 renderer.render_vlc_context_menu(width, height, mx, my, context_menu_x, context_menu_y, context_submenu_idx);
             }
+            if (show_about_dialog) {
+                renderer.render_about_dialog(width, height, mx, my);
+            }
+            if (show_network_dialog) {
+                double now_sec = std::chrono::duration<double>(now.time_since_epoch()).count();
+                renderer.render_network_dialog(width, height, mx, my, network_url_input, network_input_focused, show_more_options_checked, now_sec);
+            }
             glfwSwapBuffers(window);
             glfwPollEvents();
 
             if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-                if (context_menu_active) {
+                if (show_network_dialog) {
+                    show_network_dialog = false;
+                } else if (show_about_dialog) {
+                    show_about_dialog = false;
+                } else if (context_menu_active) {
                     context_menu_active = false;
                     context_submenu_idx = -1;
                 } else if (active_menu_idx >= 0) {
@@ -1298,11 +2221,11 @@ int main(int argc, char** argv) {
 
         // Mouse Drag Scrubbing & Click Controls
         float center_y = height - 40.0f;
-        float icon_size = 22.0f;
+        float icon_size = 26.0f;
 
         float replay_x = 24.0f;
-        float play_x = 58.0f;
-        float forward_x = 92.0f;
+        float play_x = 62.0f;
+        float forward_x = 100.0f;
         float icon_y = center_y - (icon_size / 2.0f);
 
         bool has_hours = (player.get_duration() >= 3600.0);
@@ -1314,18 +2237,20 @@ int main(int argc, char** argv) {
         float fs_x = width - 42.0f;
         float fs_y = center_y - (icon_size / 2.0f);
 
-        float back_btn_w = 110.0f;
-        float back_btn_h = 32.0f;
-        float back_btn_x = width - back_btn_w - 20.0f;
+        float back_btn_w = 30.0f;
+        float back_btn_h = 30.0f;
+        float back_btn_x = 20.0f;
         float back_btn_y = is_fullscreen ? 16.0f : 36.0f;
 
-        float stats_x = back_btn_x - 38.0f;
-        float stats_y = back_btn_y + 5.0f;
+        float stats_x = width - icon_size - 20.0f;
+        float stats_y = back_btn_y + (back_btn_h - icon_size) / 2.0f;
 
-        float bar_w = (fs_x - 15.0f) - bar_x;
+        float q_btn_w_offset = is_youtube_active ? 56.0f : 0.0f;
+        float pl_btn_w = (!playlist_channels.empty()) ? 38.0f : 0.0f;
+        float bar_w = (fs_x - 15.0f - q_btn_w_offset - pl_btn_w) - bar_x;
         float bar_y = center_y;
 
-        if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
+        if (!show_about_dialog && !show_network_dialog && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
             last_user_activity = now;
             if (!mouse_right_prev) {
                 active_menu_idx = -1;
@@ -1342,32 +2267,97 @@ int main(int argc, char** argv) {
         if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
             last_user_activity = now;
             if (!mouse_left_prev) {
-                if (check_vlc_menu_click_fn()) {
-                    // Handled by VLC menu bar or context menu
+                double since_start_ms = std::chrono::duration<double, std::milli>(now - last_playback_start_time).count();
+                if (since_start_ms < 400.0) {
+                    // Ignore clicks within 400ms of entering playback (protects against the 2nd click of a double-click)
+                    last_video_click_time = std::chrono::high_resolution_clock::time_point{};
+                    mouse_left_prev = true;
                 }
-                // Check click on BACK button (at top-right, only in windowed mode)
-                else if (!is_fullscreen && mx >= back_btn_x && mx <= back_btn_x + back_btn_w && my >= back_btn_y && my <= back_btn_y + back_btn_h) {
+                else if (handle_dialog_clicks_fn(width, height, mx, my)) {
+                    // Handled by modal dialog
+                }
+                // Check click on Playlist Panel (if open)
+                else if (show_playlist_panel && !playlist_channels.empty() &&
+                         renderer.hit_test_playlist_panel(width, height, mx, my, playlist_channels, playlist_scroll_y, is_fullscreen, playlist_filter_query) >= 0) {
+                    int hit = renderer.hit_test_playlist_panel(width, height, mx, my, playlist_channels, playlist_scroll_y, is_fullscreen, playlist_filter_query);
+                    if (hit == 1) { // [X] Close button
+                        show_playlist_panel = false;
+                        playlist_search_focused = false;
+                    } else if (hit == 2) { // Search input box
+                        playlist_search_focused = true;
+                    } else if (hit >= 100) { // Channel clicked!
+                        int ch_idx = hit - 100;
+                        if (ch_idx >= 0 && ch_idx < static_cast<int>(playlist_channels.size())) {
+                            play_channel_fn(ch_idx);
+                        }
+                    } else if (hit == 0) {
+                        playlist_search_focused = false;
+                    }
+                }
+                // Check click on Quality Menu (if open)
+                else if (is_youtube_active && show_quality_menu &&
+                         ShaderRenderer::is_mouse_inside_quality_menu(width, height, mx, my, current_youtube_info.qualities.size())) {
+                    int hit_opt = ShaderRenderer::hit_test_quality_menu(width, height, mx, my, current_youtube_info.qualities.size());
+                    if (hit_opt >= 0 && hit_opt < static_cast<int>(current_youtube_info.qualities.size())) {
+                        if (hit_opt != current_youtube_info.selected_quality_idx) {
+                            switch_youtube_quality_fn(hit_opt);
+                        }
+                        show_quality_menu = false;
+                    }
+                }
+                // Check click on Quality button icon (next to Fullscreen)
+                else if (is_youtube_active && ShaderRenderer::hit_test_quality_button(width, height, mx, my)) {
+                    show_quality_menu = !show_quality_menu;
+                    if (show_quality_menu) {
+                        show_playlist_panel = false;
+                    }
+                }
+                // Check click on Playlist button icon (next to Fullscreen)
+                else if (!playlist_channels.empty() && ShaderRenderer::hit_test_playlist_button(width, height, mx, my, is_youtube_active)) {
+                    show_playlist_panel = !show_playlist_panel;
+                    if (show_playlist_panel) {
+                        show_quality_menu = false;
+                    }
+                    if (!show_playlist_panel) {
+                        playlist_search_focused = false;
+                    }
+                }
+                // Check click on BACK button (top-left, returns to Welcome screen or Gallery)
+                else if (mx >= back_btn_x - 4.0f && mx <= back_btn_x + back_btn_w + 4.0f &&
+                         my >= back_btn_y - 4.0f && my <= back_btn_y + back_btn_h + 4.0f) {
+                    active_menu_idx = -1;
+                    context_menu_active = false;
+                    show_quality_menu = false;
+                    show_playlist_panel = false;
+                    is_youtube_active = false;
                     if (!video_filename.empty() && current_file_idx < playlist_files.size()) {
                         ResumeManager::get_instance().save_position(playlist_files[current_file_idx], player.get_current_time(), player.get_duration());
                     }
+                    player.stop();
                     player.close_file();
                     renderer.clear_video_frame();
                     thumb_gen.stop();
                     video_filename.clear();
-                    if (!folder_media_items.empty()) {
+                    glfwSetWindowTitle(window, "VMP");
+                    if (opened_from_gallery && !folder_media_items.empty()) {
                         app_state = AppState::FOLDER_GALLERY;
                     } else {
                         app_state = AppState::WELCOME;
                     }
                 }
+                // Check click on Stats button icon (at top-right, in both windowed and fullscreen modes)
+                else if (mx >= stats_x - 10.0f && mx <= stats_x + icon_size + 10.0f &&
+                         my >= stats_y - 10.0f && my <= stats_y + icon_size + 10.0f) {
+                    show_stats = !show_stats;
+                    std::cout << "[VMP Engine] Toggle Stats Display: " << (show_stats ? "ON" : "OFF") << std::endl;
+                }
+                // Check VLC menu bar or context menu
+                else if (check_vlc_menu_click_fn()) {
+                    // Handled by VLC menu bar or context menu
+                }
                 // Check click on Fullscreen button icon (at bottom-right)
                 else if (mx >= fs_x - 12.0f && mx <= fs_x + icon_size + 12.0f && my >= fs_y - 12.0f && my <= fs_y + icon_size + 12.0f) {
                     toggle_fullscreen_fn(window);
-                }
-                // Check click on Stats button icon (at top-right, left of BACK, only in windowed mode)
-                else if (!is_fullscreen && mx >= stats_x - 10.0f && mx <= stats_x + icon_size + 10.0f && my >= stats_y - 10.0f && my <= stats_y + icon_size + 10.0f) {
-                    show_stats = !show_stats;
-                    std::cout << "[VMP Engine] Toggle Stats Display: " << (show_stats ? "ON" : "OFF") << std::endl;
                 }
                 // Check click on Replay 5s button icon
                 else if (mx >= replay_x - 10.0f && mx <= replay_x + icon_size + 10.0f && my >= icon_y - 12.0f && my <= icon_y + icon_size + 12.0f) {
@@ -1391,13 +2381,17 @@ int main(int argc, char** argv) {
                 }
                 // Click in the middle of the screen (main video area) -> Double Click for Fullscreen, Single Click for Play/Pause
                 else if (my >= 60.0f && my < height - 70.0f) {
-                    double click_delta_ms = std::chrono::duration<double, std::milli>(now - last_video_click_time).count();
-                    if (click_delta_ms > 40.0 && click_delta_ms < 350.0) {
-                        toggle_fullscreen_fn(window);
-                        last_video_click_time = std::chrono::high_resolution_clock::time_point{};
+                    if (show_quality_menu) {
+                        show_quality_menu = false;
                     } else {
-                        player.toggle_pause();
-                        last_video_click_time = now;
+                        double click_delta_ms = std::chrono::duration<double, std::milli>(now - last_video_click_time).count();
+                        if (click_delta_ms > 40.0 && click_delta_ms < 350.0) {
+                            toggle_fullscreen_fn(window);
+                            last_video_click_time = std::chrono::high_resolution_clock::time_point{};
+                        } else {
+                            player.toggle_pause();
+                            last_video_click_time = now;
+                        }
                     }
                 }
                 mouse_left_prev = true;
@@ -1423,17 +2417,24 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Mouse Scroll Wheel Volume Control (0% - 150%)
+        // Mouse Scroll Wheel Volume Control (0% - 150%) or Playlist Scrolling
         if (std::abs(g_scroll_y) > 0.01) {
-            float cur_vol = player.get_volume();
-            float new_vol = std::max(0.0f, std::min(1.5f, cur_vol + static_cast<float>(g_scroll_y * 0.05)));
-            player.set_volume(new_vol);
-            g_scroll_y = 0.0;
-            int vol_pct = static_cast<int>(std::round(new_vol * 100));
-            std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
-            osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
-            osd_notification_time = now;
-            last_user_activity = now;
+            if (show_playlist_panel && !playlist_channels.empty() &&
+                renderer.hit_test_playlist_panel(width, height, mx, my, playlist_channels, playlist_scroll_y, is_fullscreen, playlist_filter_query) >= 0) {
+                playlist_scroll_y -= static_cast<float>(g_scroll_y * 42.0);
+                if (playlist_scroll_y < 0.0f) playlist_scroll_y = 0.0f;
+                g_scroll_y = 0.0;
+            } else {
+                float cur_vol = player.get_volume();
+                float new_vol = std::max(0.0f, std::min(1.5f, cur_vol + static_cast<float>(g_scroll_y * 0.05)));
+                player.set_volume(new_vol);
+                g_scroll_y = 0.0;
+                int vol_pct = static_cast<int>(std::round(new_vol * 100));
+                std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
+                osd_notification_time = now;
+                last_user_activity = now;
+            }
         }
 
         // Periodic auto-save of current playback position every 3 seconds
@@ -1445,15 +2446,16 @@ int main(int argc, char** argv) {
         }
 
         // Keyboard Controls
-        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS && !space_pressed_prev) {
-            player.toggle_pause();
-            osd_notification = player.is_paused() ? "Pause" : "Play";
-            osd_notification_time = now;
-            last_user_activity = now;
-            space_pressed_prev = true;
-        } else if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_RELEASE) {
-            space_pressed_prev = false;
-        }
+        if (!show_about_dialog && !show_network_dialog) {
+            if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS && !space_pressed_prev) {
+                player.toggle_pause();
+                osd_notification = player.is_paused() ? "Pause" : "Play";
+                osd_notification_time = now;
+                last_user_activity = now;
+                space_pressed_prev = true;
+            } else if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_RELEASE) {
+                space_pressed_prev = false;
+            }
 
         // Fullscreen Controls (F or F11 key)
         if ((glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS) && !f_pressed_prev) {
@@ -1504,9 +2506,64 @@ int main(int argc, char** argv) {
             k_pressed_prev = false;
         }
         
-        if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS) { current_zoom += 0.02f; last_user_activity = now; }
-        if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS) { current_zoom = std::max(0.2f, current_zoom - 0.02f); last_user_activity = now; }
-        if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS) { current_zoom = 1.0f; pan_x = 0.0f; pan_y = 0.0f; last_user_activity = now; }
+        // Volume Controls (Up / Down Arrow Keys)
+        if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_PRESS) {
+            bool trigger = false;
+            if (!up_pressed_prev) {
+                trigger = true;
+                vol_up_press_start = now;
+                last_vol_up_time = now;
+            } else {
+                double held_time = std::chrono::duration<double>(now - vol_up_press_start).count();
+                double step_time = std::chrono::duration<double>(now - last_vol_up_time).count();
+                if (held_time >= 0.25 && step_time >= 0.08) {
+                    trigger = true;
+                    last_vol_up_time = now;
+                }
+            }
+            if (trigger) {
+                float cur_vol = player.get_volume();
+                float new_vol = std::min(1.5f, cur_vol + 0.05f);
+                player.set_volume(new_vol);
+                int vol_pct = static_cast<int>(std::round(new_vol * 100));
+                std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
+                osd_notification_time = now;
+                last_user_activity = now;
+            }
+            up_pressed_prev = true;
+        } else if (glfwGetKey(window, GLFW_KEY_UP) == GLFW_RELEASE) {
+            up_pressed_prev = false;
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_PRESS) {
+            bool trigger = false;
+            if (!down_pressed_prev) {
+                trigger = true;
+                vol_down_press_start = now;
+                last_vol_down_time = now;
+            } else {
+                double held_time = std::chrono::duration<double>(now - vol_down_press_start).count();
+                double step_time = std::chrono::duration<double>(now - last_vol_down_time).count();
+                if (held_time >= 0.25 && step_time >= 0.08) {
+                    trigger = true;
+                    last_vol_down_time = now;
+                }
+            }
+            if (trigger) {
+                float cur_vol = player.get_volume();
+                float new_vol = std::max(0.0f, cur_vol - 0.05f);
+                player.set_volume(new_vol);
+                int vol_pct = static_cast<int>(std::round(new_vol * 100));
+                std::string vol_icon = (vol_pct == 0) ? "🔇" : (vol_pct > 100 ? "⚡" : "🔊");
+                osd_notification = "Volume: " + std::to_string(vol_pct) + "% " + vol_icon;
+                osd_notification_time = now;
+                last_user_activity = now;
+            }
+            down_pressed_prev = true;
+        } else if (glfwGetKey(window, GLFW_KEY_DOWN) == GLFW_RELEASE) {
+            down_pressed_prev = false;
+        }
 
         bool shift_held = (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
 
@@ -1632,12 +2689,19 @@ int main(int argc, char** argv) {
             v_pressed_prev = false;
         }
 
-        // Loop toggle (L key)
-        if (glfwGetKey(window, GLFW_KEY_L) == GLFW_PRESS && !l_pressed_prev) {
-            loop_mode = !loop_mode;
-            osd_notification = loop_mode ? "Loop: ON" : "Loop: OFF";
-            osd_notification_time = now;
-            std::cout << "\n[VMP Engine] Video Loop Mode: " << (loop_mode ? "ENABLED" : "DISABLED") << std::endl;
+        // Loop toggle or Playlist drawer toggle (L key)
+        if (!is_typing_active && glfwGetKey(window, GLFW_KEY_L) == GLFW_PRESS && !l_pressed_prev) {
+            if (!playlist_channels.empty()) {
+                show_playlist_panel = !show_playlist_panel;
+                if (!show_playlist_panel) playlist_search_focused = false;
+                osd_notification = show_playlist_panel ? "Playlist: Opened" : "Playlist: Closed";
+                osd_notification_time = now;
+            } else {
+                loop_mode = !loop_mode;
+                osd_notification = loop_mode ? "Loop: ON" : "Loop: OFF";
+                osd_notification_time = now;
+                std::cout << "\n[VMP Engine] Video Loop Mode: " << (loop_mode ? "ENABLED" : "DISABLED") << std::endl;
+            }
             last_user_activity = now;
             l_pressed_prev = true;
         } else if (glfwGetKey(window, GLFW_KEY_L) == GLFW_RELEASE) {
@@ -1710,9 +2774,16 @@ int main(int argc, char** argv) {
             a_pressed_prev = false;
         }
 
-        // Next file in playlist (N key)
-        if (glfwGetKey(window, GLFW_KEY_N) == GLFW_PRESS && !n_pressed_prev) {
-            if (current_file_idx + 1 < playlist_files.size()) {
+        // Next file or channel in playlist (N key)
+        if (!is_typing_active && glfwGetKey(window, GLFW_KEY_N) == GLFW_PRESS && !n_pressed_prev) {
+            if (!playlist_channels.empty()) {
+                if (current_channel_idx + 1 < static_cast<int>(playlist_channels.size())) {
+                    play_channel_fn(current_channel_idx + 1);
+                } else {
+                    osd_notification = "End of playlist";
+                    osd_notification_time = now;
+                }
+            } else if (current_file_idx + 1 < playlist_files.size()) {
                 current_file_idx++;
                 std::cout << "\n[VMP Engine] Playlist: Next file requested." << std::endl;
                 load_playlist_file_fn(current_file_idx);
@@ -1726,9 +2797,16 @@ int main(int argc, char** argv) {
             n_pressed_prev = false;
         }
 
-        // Previous file in playlist (B key)
-        if (glfwGetKey(window, GLFW_KEY_B) == GLFW_PRESS && !b_pressed_prev) {
-            if (current_file_idx > 0) {
+        // Previous file or channel in playlist (B key)
+        if (!is_typing_active && glfwGetKey(window, GLFW_KEY_B) == GLFW_PRESS && !b_pressed_prev) {
+            if (!playlist_channels.empty()) {
+                if (current_channel_idx > 0) {
+                    play_channel_fn(current_channel_idx - 1);
+                } else {
+                    osd_notification = "Start of playlist";
+                    osd_notification_time = now;
+                }
+            } else if (current_file_idx > 0) {
                 current_file_idx--;
                 std::cout << "\n[VMP Engine] Playlist: Previous file requested." << std::endl;
                 load_playlist_file_fn(current_file_idx);
@@ -1817,9 +2895,15 @@ int main(int argc, char** argv) {
             char name_buf[128];
             std::strftime(name_buf, sizeof(name_buf), "vmp_screenshot_%Y%m%d_%H%M%S.bmp", tm_now);
             
+#ifdef _WIN32
+            const char* userprofile = std::getenv("USERPROFILE");
+            std::string shot_dir = (userprofile && std::filesystem::exists(std::string(userprofile) + "\\Pictures")) ? std::string(userprofile) + "\\Pictures" : ".";
+            std::string shot_path = shot_dir + "\\" + name_buf;
+#else
             const char* home = std::getenv("HOME");
             std::string shot_dir = (home && std::filesystem::exists(std::string(home) + "/Pictures")) ? std::string(home) + "/Pictures" : ".";
             std::string shot_path = shot_dir + "/" + name_buf;
+#endif
 
             if (ShaderRenderer::save_framebuffer_screenshot(width, height, shot_path)) {
                 osd_notification = "Screenshot Saved! 📸";
@@ -1905,8 +2989,9 @@ int main(int argc, char** argv) {
             osd_notification = "Color Grading: Reset";
             osd_notification_time = now; last_user_activity = now; k0_prev = true;
         } else if (glfwGetKey(window, GLFW_KEY_0) == GLFW_RELEASE) k0_prev = false;
+        }
 
-        renderer.set_transform(current_zoom, pan_x, pan_y);
+        renderer.set_transform(1.0f, 0.0f, 0.0f);
 
         // Check for video end (next file transition or loop)
         if (player.get_duration() > 0.0 && player.get_current_time() >= player.get_duration() - 0.25) {
@@ -1952,11 +3037,42 @@ int main(int argc, char** argv) {
         // Render OSD Control Bar Overlay
         VMPStats stats = player.get_stats();
         std::string video_res = std::to_string(stats.width) + "x" + std::to_string(stats.height);
+        std::string current_q_label = "Auto";
+        if (is_youtube_active && !current_youtube_info.qualities.empty() &&
+            current_youtube_info.selected_quality_idx >= 0 &&
+            current_youtube_info.selected_quality_idx < static_cast<int>(current_youtube_info.qualities.size())) {
+            current_q_label = current_youtube_info.qualities[current_youtube_info.selected_quality_idx].label;
+        }
+
         renderer.render_ui_overlay(width, height, player.get_current_time(), player.get_duration(), 
-                                   player.is_paused(), (is_fullscreen || glfwGetWindowAttrib(window, GLFW_MAXIMIZED)), ui_alpha, mx, my, is_scrubbing, 
+                                   player.is_paused(), is_fullscreen, ui_alpha, mx, my, is_scrubbing, 
                                    show_stats, video_filename, video_size, video_date, 
                                    video_res, stats.codec_name, stats.fps, stats.hw_acceleration_status,
-                                   active_sub, active_note);
+                                   active_sub, active_note, /* show_back_btn */ true,
+                                   !playlist_channels.empty(), show_playlist_panel,
+                                   is_youtube_active, current_q_label, show_quality_menu);
+
+        if (is_youtube_active && show_quality_menu && !current_youtube_info.qualities.empty()) {
+            std::vector<std::string> quality_menu_options;
+            for (const auto& q : current_youtube_info.qualities) {
+                std::string q_display = q.label;
+                if (q.height >= 4320) q_display += " (Ultra HD)";
+                else if (q.height >= 2160) q_display += " (Ultra HD)";
+                else if (q.height >= 1440) q_display += " (2K QHD)";
+                else if (q.height == 1080) q_display += " (Full HD)";
+                else if (q.height == 720) q_display += " (HD)";
+                else if (q.height == 480) q_display += " (SD)";
+                else if (q.height == 0) q_display = "Auto (تلقائي)";
+                quality_menu_options.push_back(q_display);
+            }
+            renderer.render_quality_menu(width, height, mx, my, quality_menu_options, current_youtube_info.selected_quality_idx);
+        }
+
+        if (show_playlist_panel && !playlist_channels.empty()) {
+            renderer.render_playlist_panel(width, height, mx, my, playlist_channels, current_channel_idx,
+                                           playlist_scroll_y, playlist_filter_query, playlist_search_focused,
+                                           is_fullscreen);
+        }
 
         if (!is_fullscreen) {
             renderer.render_vlc_menu_bar(width, height, mx, my, active_menu_idx, 1.0f);
@@ -1966,6 +3082,13 @@ int main(int argc, char** argv) {
         }
         if (context_menu_active) {
             renderer.render_vlc_context_menu(width, height, mx, my, context_menu_x, context_menu_y, context_submenu_idx);
+        }
+        if (show_about_dialog) {
+            renderer.render_about_dialog(width, height, mx, my);
+        }
+        if (show_network_dialog) {
+            double now_sec = std::chrono::duration<double>(now.time_since_epoch()).count();
+            renderer.render_network_dialog(width, height, mx, my, network_url_input, network_input_focused, show_more_options_checked, now_sec);
         }
         auto t_ui_done = std::chrono::high_resolution_clock::now();
 
@@ -2001,7 +3124,14 @@ int main(int argc, char** argv) {
 
         bool esc_pressed_now = (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS);
         if (esc_pressed_now && !esc_pressed_prev) {
-            if (context_menu_active) {
+            if (show_network_dialog) {
+                show_network_dialog = false;
+            } else if (show_playlist_panel) {
+                show_playlist_panel = false;
+                playlist_search_focused = false;
+            } else if (show_about_dialog) {
+                show_about_dialog = false;
+            } else if (context_menu_active) {
                 context_menu_active = false;
                 context_submenu_idx = -1;
             } else if (active_menu_idx >= 0) {
@@ -2017,7 +3147,7 @@ int main(int argc, char** argv) {
                 thumb_gen.stop();
                 video_filename.clear();
                 glfwSetWindowTitle(window, "VMP");
-                if (!folder_media_items.empty()) {
+                if (opened_from_gallery && !folder_media_items.empty()) {
                     app_state = AppState::FOLDER_GALLERY;
                 } else {
                     app_state = AppState::WELCOME;
@@ -2037,6 +3167,12 @@ int main(int argc, char** argv) {
         ResumeManager::get_instance().save_position(playlist_files[current_file_idx], player.get_current_time(), player.get_duration());
     }
     ResumeManager::get_instance().flush();
+
+    config.set_float("audio", "volume", player.get_volume());
+    config.set_bool("audio", "muted", player.is_muted());
+    config.set_bool("video", "vsync", vsync_enabled);
+    config.set_bool("video", "hdr_tone_mapping", hdr_toggle);
+    config.save();
 
     if (!export_filepath.empty()) {
         VMPStats stats = player.get_stats();
