@@ -140,7 +140,7 @@ jobs:
 
   build-macos:
     name: Build macOS Binaries (CLI, Desktop .app & .dmg)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Check out repository
         uses: actions/checkout@v4

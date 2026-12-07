@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <climits>
+#include <cstdlib>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -45,6 +46,14 @@ extern "C" {
 #include <libswscale/swscale.h>
 #include <libavutil/imgutils.h>
 }
+
+#ifdef _WIN32
+static inline int set_env_var(const char* name, const char* value, int overwrite) {
+    (void)overwrite;
+    return _putenv_s(name, value);
+}
+#define setenv set_env_var
+#endif
 
 static bool extract_media_metadata_and_thumb(const std::string& filepath, std::string& out_duration_str, double& out_duration_sec, std::vector<uint8_t>& out_thumb_rgb, int& out_tw, int& out_th) {
     out_tw = 160;
