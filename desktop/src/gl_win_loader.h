@@ -1,6 +1,15 @@
 #ifndef VMP_GL_WIN_LOADER_H
 #define VMP_GL_WIN_LOADER_H
 
+#ifdef __APPLE__
+#ifndef GLFW_INCLUDE_GLCOREARB
+#define GLFW_INCLUDE_GLCOREARB
+#endif
+#ifndef GL_SILENCE_DEPRECATION
+#define GL_SILENCE_DEPRECATION
+#endif
+#endif
+
 #include <GLFW/glfw3.h>
 
 #ifdef _WIN32
