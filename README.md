@@ -31,7 +31,7 @@ You do **not** need to compile the source code yourself to use VMP. Pre-compiled
 
 #### 🪟 Windows Packages:
 * **Standard Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-x64.zip`** — Standard release containing `VMP.exe`, `vmp-cli.exe`, and bundled DLLs (saves config in `%APPDATA%\vmp`).
-* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Self-contained portable version with pre-configured local `config.ini` (ideal for USB drives, zero registry footprint).
+* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Single standalone `VMP.exe` portable executable (no installer required).
 
 #### 🍏 macOS Packages:
 * **Standard Desktop (`.dmg` / `.tar.gz`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.
@@ -39,12 +39,17 @@ You do **not** need to compile the source code yourself to use VMP. Pre-compiled
 
 ---
 
-### 💻 Standalone Headless CLI Packages (3 Distributions):
-Dedicated lightweight terminal & server benchmarking tools without OpenGL/GUI overhead:
+### 💻 VMP CLI Installation (Terminal One-Liners):
+Dedicated lightweight terminal & server benchmarking tool (`vmp-cli` / `vmp_cli`) installed directly via your terminal across **Windows**, **macOS**, and **Linux** (no manual archive download required):
 
-* **Linux CLI (`.tar.gz`):** **`vmp-cli-v0.0.5-beta-Linux-x86_64.tar.gz`** — Standalone `vmp-cli` executable for Linux servers and terminal power users.
-* **Windows CLI (`.zip`):** **`vmp-cli-v0.0.5-beta-Windows-x64.zip`** — Standalone `vmp-cli.exe` with bundled runtime DLLs for PowerShell / Command Prompt.
-* **macOS CLI (`.tar.gz`):** **`vmp-cli-v0.0.5-beta-macOS-arm64.tar.gz`** — Native terminal `vmp-cli` executable for macOS (Apple Silicon & Intel).
+* **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.ps1 | iex
+  ```
+* **Linux & macOS (Terminal):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.sh | bash
+  ```
 
 
 ## Repository Directory Structure
@@ -71,8 +76,11 @@ VMP/
 │   ├── assets/          # Application icons and visual assets
 │   └── src/             # OpenGL 3.3, GLFW, GLSL post-processing shaders, native Win32/Linux dialogs
 │
-├── scripts/             # Release and packaging automation scripts
-│   └── package_linux.sh # Linux release tarball builder
+├── scripts/             # Release packaging and CLI terminal installer scripts
+│   ├── install_cli.ps1  # Windows PowerShell CLI installer
+│   ├── install_cli.sh   # Linux & macOS CLI terminal installer
+│   ├── package_linux.sh # Linux release tarball builder
+│   └── package_macos.sh # macOS release bundle/DMG builder
 │
 ├── .github/workflows/   # Automated CI/CD pipelines
 │   └── release.yml      # Multi-platform cloud build for Windows (.exe) & Linux

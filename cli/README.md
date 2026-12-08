@@ -6,12 +6,19 @@ A lightweight, high-performance standalone command-line tool for video probing, 
 
 ---
 
-## 🚀 Pre-compiled Binaries (Releases)
+## 🚀 Terminal Installation (Windows, macOS & Linux)
 
-Pre-built binaries are available on [GitHub Releases](https://github.com/hamzabellouch/vmp/releases):
-- **Windows (CLI Standalone):** `vmp-cli-v0.0.5-beta-Windows-x64.zip`
-- **Linux (CLI Standalone):** `vmp-cli-v0.0.5-beta-Linux-x86_64.tar.gz`
-- **macOS (CLI Standalone):** `vmp-cli-v0.0.5-beta-macOS-arm64.tar.gz`
+Install `vmp-cli` (`vmp_cli`) directly into your terminal `PATH` using a single command:
+
+### Windows (PowerShell):
+```powershell
+irm https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.ps1 | iex
+```
+
+### Linux & macOS (bash / zsh):
+```bash
+curl -fsSL https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.sh | bash
+```
 
 ---
 

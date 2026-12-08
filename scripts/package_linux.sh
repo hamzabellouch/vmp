@@ -78,22 +78,3 @@ cp -f "$ROOT_DIR/LICENSE" "$DIR_PORTABLE/"
 cd "$ROOT_DIR/dist"
 tar -czvf "${PKG_PORTABLE}.tar.gz" "$PKG_PORTABLE"
 echo "=== Successfully created dist/${PKG_PORTABLE}.tar.gz ==="
-
-# ==============================================================================
-# Package 3: Standalone Linux CLI Release (Headless terminal & server tool)
-# ==============================================================================
-PKG_CLI="vmp-cli-v0.0.5-beta-Linux-x86_64"
-DIR_CLI="$ROOT_DIR/dist/$PKG_CLI"
-rm -rf "$DIR_CLI"
-mkdir -p "$DIR_CLI/bin"
-
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$DIR_CLI/bin/vmp-cli"
-chmod +x "$DIR_CLI/bin/vmp-cli"
-if [ -f "$ROOT_DIR/cli/README.md" ]; then
-    cp -f "$ROOT_DIR/cli/README.md" "$DIR_CLI/"
-fi
-cp -f "$ROOT_DIR/LICENSE" "$DIR_CLI/"
-
-cd "$ROOT_DIR/dist"
-tar -czvf "${PKG_CLI}.tar.gz" "$PKG_CLI"
-echo "=== Successfully created dist/${PKG_CLI}.tar.gz ==="

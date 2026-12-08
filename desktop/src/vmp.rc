@@ -1,0 +1,3 @@
+// Windows application icon resource
+#define IDI_ICON1 101
+IDI_ICON1 ICON "../assets/icons/vmp_app_icon.ico"

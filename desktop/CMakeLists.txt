@@ -101,6 +101,10 @@ set(DESKTOP_SOURCES
     src/mpris_manager.cpp
 )
 
+if(WIN32)
+    list(APPEND DESKTOP_SOURCES src/vmp.rc)
+endif()
+
 if(DBUS_FOUND)
     add_compile_definitions(VMP_HAS_DBUS)
 endif()
