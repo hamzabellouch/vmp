@@ -54,6 +54,7 @@ jobs:
         with:
           path: ${{ runner.temp }}\vcpkg-cache
           key: vcpkg-x64-static-${{ hashFiles('vcpkg.json') }}
+          save-always: true
 
       - name: Build Static Windows Binaries (MSVC + vcpkg)
         shell: pwsh
@@ -63,6 +64,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\vcpkg-cache" | Out-Null
           cmake -B build -S . -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -18,6 +18,7 @@ endif()
 if(MSVC OR DEFINED VCPKG_TARGET_TRIPLET)
     find_package(glfw3 CONFIG REQUIRED)
     find_package(Freetype REQUIRED)
+    find_package(SDL2 CONFIG REQUIRED)
     find_path(FRIBIDI_INCLUDE_DIRS NAMES fribidi/fribidi.h REQUIRED)
     find_library(FRIBIDI_LIBRARIES NAMES fribidi REQUIRED)
 
