@@ -37,6 +37,12 @@ jobs:
           name: vmp-linux-x86_64
           path: dist/*.tar.gz
 
+      - name: Upload Linux CLI Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-bin-linux-x86_64
+          path: build/cli/vmp-cli
+
   build-windows:
     name: Build Windows Binaries (Single Static EXE)
     runs-on: windows-latest
@@ -116,23 +122,24 @@ jobs:
           $p2 = Start-Process -FilePath "build\cli\vmp-cli.exe" -ArgumentList "--version" -NoNewWindow -PassThru
           if (-not $p2.WaitForExit(15000) -or $p2.ExitCode -ne 0) { Write-Error "vmp-cli.exe --version failed"; exit 1 }
 
-      - name: Package Windows Release (Standard & Portable)
+      - name: Package Windows Release (Installer & Portable)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
-          # 1. Package Standard Windows Release (.zip)
-          $PKG_STD = "dist\VMP-v0.0.5-beta-Windows-x64"
-          Remove-Item -Recurse -Force $PKG_STD -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path "$PKG_STD\scripts" | Out-Null
-          Copy-Item build\desktop\VMP.exe "$PKG_STD\VMP.exe" -Force
-          Copy-Item build\cli\vmp-cli.exe "$PKG_STD\vmp-cli.exe" -Force
-          if (Test-Path desktop\scripts\vmp_yt_resolve.py) {
-            Copy-Item desktop\scripts\vmp_yt_resolve.py "$PKG_STD\scripts\" -Force
+          # 1. Build Windows Setup Installer (.exe via Inno Setup)
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($isccCmd) { $iscc = $isccCmd.Source }
           }
-          Copy-Item README.md "$PKG_STD\" -Force
-          Copy-Item LICENSE "$PKG_STD\" -Force
-          Compress-Archive -Path "$PKG_STD\*" -DestinationPath "dist\VMP-v0.0.5-beta-Windows-x64.zip" -Force
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc scripts\vmp_setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 2. Package Portable Windows Release (single standalone VMP.exe)
           $PKG_PORTABLE = "dist\VMP-v0.0.5-beta-Windows-Portable"
@@ -145,7 +152,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vmp-windows-x64
-          path: dist/*.zip
+          path: |
+            dist/VMP-*-Windows-Setup.exe
+            dist/VMP-*-Windows-Portable.zip
+
+      - name: Upload Windows CLI Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-bin-windows-x64
+          path: build\cli\vmp-cli.exe
 
   build-macos:
     name: Build macOS Binaries (CLI, Desktop .app & .dmg)
@@ -173,6 +188,12 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
+      - name: Upload macOS CLI Binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-bin-macos-arm64
+          path: build/cli/vmp-cli
+
   create-release:
     name: Publish GitHub Release
     needs: [build-linux, build-windows, build-macos]
@@ -182,6 +203,7 @@ jobs:
       - name: Download all built artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: vmp-*
           path: release-artifacts
           merge-multiple: true
 
@@ -192,6 +214,40 @@ jobs:
             release-artifacts/*.tar.gz
             release-artifacts/*.zip
             release-artifacts/*.dmg
+            release-artifacts/*.exe
           draft: false
           prerelease: false
           generate_release_notes: true
+
+  publish-cli-bin:
+    name: Publish CLI Binaries (cli-bin branch)
+    needs: [build-linux, build-windows, build-macos]
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download built CLI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cli-bin-*
+          path: ${{ runner.temp }}/cli-stage
+
+      - name: Push orphan cli-bin branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan cli-bin
+          git rm -rf . >/dev/null 2>&1 || true
+          git clean -fd >/dev/null 2>&1 || true
+          mkdir -p windows-x64 linux-x86_64 macos-arm64
+          cp -f "${{ runner.temp }}/cli-stage/cli-bin-windows-x64/vmp-cli.exe" windows-x64/vmp-cli.exe
+          cp -f "${{ runner.temp }}/cli-stage/cli-bin-linux-x86_64/vmp-cli" linux-x86_64/vmp-cli
+          cp -f "${{ runner.temp }}/cli-stage/cli-bin-macos-arm64/vmp-cli" macos-arm64/vmp-cli
+          chmod +x linux-x86_64/vmp-cli macos-arm64/vmp-cli
+          git add -f windows-x64/vmp-cli.exe linux-x86_64/vmp-cli macos-arm64/vmp-cli
+          git commit -m "chore(cli): update prebuilt CLI binaries (${{ github.ref_name }})"
+          git push --force origin cli-bin

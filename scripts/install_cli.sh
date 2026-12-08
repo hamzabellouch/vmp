@@ -15,10 +15,10 @@ ARCH="$(uname -m)"
 
 case "${OS}" in
     Linux)
-        ASSET_PATTERN="VMP-.*-Linux-x86_64\.tar\.gz"
+        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli-bin/linux-x86_64/vmp-cli"
         ;;
     Darwin)
-        ASSET_PATTERN="VMP-.*-macOS-.*\.tar\.gz"
+        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli-bin/macos-arm64/vmp-cli"
         ;;
     *)
         echo "Unsupported OS: ${OS}" >&2
@@ -35,32 +35,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-DOWNLOAD_URL=""
-if command -v curl >/dev/null 2>&1; then
-    API_JSON="$(curl -fsSL -H "User-Agent: VMP-CLI-Installer" "https://api.github.com/repos/${REPO}/releases/latest" || true)"
-    DOWNLOAD_URL="$(printf '%s\n' "${API_JSON}" | grep -Eo "https://[^\"]+${ASSET_PATTERN}" | head -n 1 || true)"
-fi
-
-if [ -n "${DOWNLOAD_URL}" ]; then
-    ARCHIVE_PATH="${TMP_DIR}/vmp.tar.gz"
-    echo "Downloading ${DOWNLOAD_URL}..."
-    curl -fsSL -L "${DOWNLOAD_URL}" -o "${ARCHIVE_PATH}"
-
-    CLI_MEMBER="$(tar -tzf "${ARCHIVE_PATH}" | grep -E '/bin/vmp-cli$' | head -n 1 || true)"
-    if [ -z "${CLI_MEMBER}" ]; then
-        echo "Error: bin/vmp-cli not found inside release archive." >&2
-        exit 1
-    fi
-
-    tar -xzf "${ARCHIVE_PATH}" -C "${TMP_DIR}" "${CLI_MEMBER}"
-    cp -f "${TMP_DIR}/${CLI_MEMBER}" "${TARGET_BIN}"
+TMP_BIN="${TMP_DIR}/vmp-cli"
+if command -v curl >/dev/null 2>&1 && curl -fsSL -L "${CLI_URL}" -o "${TMP_BIN}"; then
+    cp -f "${TMP_BIN}" "${TARGET_BIN}"
 elif [ -f "cli/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
-    echo "No pre-built GitHub release found; building vmp-cli from local source..."
+    echo "Prebuilt CLI binary not yet available on cli-bin; building from local source..."
     cmake -B "${TMP_DIR}/build" -S . -DCMAKE_BUILD_TYPE=Release
     cmake --build "${TMP_DIR}/build" --target vmp_cli -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
     cp -f "${TMP_DIR}/build/cli/vmp-cli" "${TARGET_BIN}"
 else
-    echo "Error: Could not find a release asset matching ${ASSET_PATTERN} in ${REPO}." >&2
+    echo "Error: Failed to download VMP CLI from ${CLI_URL}." >&2
     exit 1
 fi
 

@@ -30,8 +30,8 @@ You do **not** need to compile the source code yourself to use VMP. Pre-compiled
 * **Portable Desktop (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-Portable.tar.gz`** — Direct-run portable package: extract, open `bin/`, and double-click `VMP` without installing anything!
 
 #### 🪟 Windows Packages:
-* **Standard Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-x64.zip`** — Standard release containing `VMP.exe`, `vmp-cli.exe`, and bundled DLLs (saves config in `%APPDATA%\vmp`).
-* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Single standalone `VMP.exe` portable executable (no installer required).
+* **Installer Desktop (`.exe`):** **`VMP-v0.0.5-beta-Windows-Setup.exe`** — Standard Windows setup wizard (installs to `Program Files\VMP`, creates Start Menu & Desktop shortcuts, registers uninstaller, and supports video file associations).
+* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Single standalone `VMP.exe` ready to extract and run directly without installation.
 
 #### 🍏 macOS Packages:
 * **Standard Desktop (`.dmg` / `.tar.gz`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.
@@ -80,7 +80,8 @@ VMP/
 │   ├── install_cli.ps1  # Windows PowerShell CLI installer
 │   ├── install_cli.sh   # Linux & macOS CLI terminal installer
 │   ├── package_linux.sh # Linux release tarball builder
-│   └── package_macos.sh # macOS release bundle/DMG builder
+│   ├── package_macos.sh # macOS release bundle/DMG builder
+│   └── vmp_setup.iss    # Windows Inno Setup installer script
 │
 ├── .github/workflows/   # Automated CI/CD pipelines
 │   └── release.yml      # Multi-platform cloud build for Windows (.exe) & Linux

@@ -8,6 +8,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = "hamzabellouch/vmp"
+$CliUrl = "https://raw.githubusercontent.com/$Repo/cli-bin/windows-x64/vmp-cli.exe"
 $InstallDir = Join-Path $env:LOCALAPPDATA "VMP\bin"
 $TargetExe = Join-Path $InstallDir "vmp-cli.exe"
 $AliasCmd = Join-Path $InstallDir "vmp_cli.cmd"
@@ -28,36 +29,13 @@ if ($LocalExe) {
     Write-Host "Using local build: $LocalExe"
     Copy-Item -Path $LocalExe -Destination $TargetExe -Force
 } else {
-    $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
-    Write-Host "Fetching latest release metadata from GitHub..."
-    $Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ "User-Agent" = "VMP-CLI-Installer" }
-
-    $Asset = $Release.assets | Where-Object { $_.name -match '^VMP-.*-Windows-x64\.zip$' } | Select-Object -First 1
-    if (-not $Asset) {
-        throw "Could not find Windows release asset (VMP-*-Windows-x64.zip) in release $($Release.tag_name)."
-    }
-
-    $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("vmp-cli-install-" + [Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
-    $ZipPath = Join-Path $TempDir $Asset.name
-
+    Write-Host "Downloading vmp-cli.exe from $Repo (cli-bin)..."
+    $TempExe = Join-Path ([System.IO.Path]::GetTempPath()) ("vmp-cli-" + [Guid]::NewGuid().ToString("N") + ".exe")
     try {
-        Write-Host "Downloading $($Asset.name) ($($Release.tag_name))..."
-        Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $ZipPath -Headers @{ "User-Agent" = "VMP-CLI-Installer" }
-
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $Archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
-        try {
-            $CliEntry = $Archive.Entries | Where-Object { $_.Name -ieq "vmp-cli.exe" } | Select-Object -First 1
-            if (-not $CliEntry) {
-                throw "vmp-cli.exe was not found inside $($Asset.name)."
-            }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($CliEntry, $TargetExe, $true)
-        } finally {
-            $Archive.Dispose()
-        }
+        Invoke-WebRequest -Uri $CliUrl -OutFile $TempExe -Headers @{ "User-Agent" = "VMP-CLI-Installer" }
+        Move-Item -Path $TempExe -Destination $TargetExe -Force
     } finally {
-        Remove-Item -Recurse -Force $TempDir -ErrorAction SilentlyContinue
+        Remove-Item -Force $TempExe -ErrorAction SilentlyContinue
     }
 }
 
