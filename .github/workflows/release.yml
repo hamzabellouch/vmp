@@ -38,120 +38,129 @@ jobs:
           path: dist/*.tar.gz
 
   build-windows:
-    name: Build Windows Binaries (CLI & Desktop .exe)
+    name: Build Windows Binaries (Single Static EXE)
     runs-on: windows-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2
-        uses: msys2/setup-msys2@v2
+      - name: Setup MSVC Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
         with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            git
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-ffmpeg
-            mingw-w64-ucrt-x86_64-sdl2
-            mingw-w64-ucrt-x86_64-glfw
-            mingw-w64-ucrt-x86_64-freetype
-            mingw-w64-ucrt-x86_64-fribidi
-            mingw-w64-ucrt-x86_64-ntldd
+          arch: x64
 
-      - name: Build Windows Binaries
-        shell: msys2 {0}
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\vcpkg-cache
+          key: vcpkg-x64-static-${{ hashFiles('vcpkg.json') }}
+
+      - name: Build Static Windows Binaries (MSVC + vcpkg)
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ runner.temp }}\\vcpkg-cache,readwrite"
         run: |
-          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build
+          New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\vcpkg-cache" | Out-Null
+          cmake -B build -S . -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package Windows Release (Standard, Portable & CLI)
-        shell: msys2 {0}
+      - name: Verify Zero External DLLs and Smoke-Test EXEs
+        shell: pwsh
         run: |
-          ROOT_DIR="$(pwd)"
+          dumpbin /DEPENDENTS build\desktop\VMP.exe
+          dumpbin /DEPENDENTS build\cli\vmp-cli.exe
 
-          copy_ucrt64_dlls() {
-            local target_dir="$1"
-            shift
-            (
-              cd "$target_dir"
-              for bin in "$@"; do
-                for dll in $(ntldd -R "$bin" 2>/dev/null | grep -iE "ucrt64[/\\\\]bin" | awk '{print $3}'); do
-                  local unix_dll
-                  unix_dll="$(cygpath -u "$dll" 2>/dev/null || echo "$dll")"
-                  if [ -f "$unix_dll" ]; then
-                    cp -u "$unix_dll" .
-                  fi
-                done
-              done
-              cp -u /ucrt64/bin/SDL3.dll . || true
-              if [ -f /ucrt64/bin/SDL3.dll ]; then
-                for dll in $(ntldd -R /ucrt64/bin/SDL3.dll 2>/dev/null | grep -iE "ucrt64[/\\\\]bin" | awk '{print $3}'); do
-                  local unix_dll
-                  unix_dll="$(cygpath -u "$dll" 2>/dev/null || echo "$dll")"
-                  if [ -f "$unix_dll" ]; then
-                    cp -u "$unix_dll" .
-                  fi
-                done
-              fi
-              cp -u /ucrt64/bin/libwinpthread-1.dll . || true
-              cp -u /ucrt64/bin/libstdc++-6.dll . || true
-              cp -u /ucrt64/bin/libgcc_s_seh-1.dll . || true
-            )
+          python -c @"
+          import os, struct, sys
+          sys32 = {f.lower() for f in os.listdir(r'C:\Windows\System32')}
+          for path in [r'build\desktop\VMP.exe', r'build\cli\vmp-cli.exe']:
+              with open(path, 'rb') as f: data = f.read()
+              pe_off = struct.unpack_from('<I', data, 0x3c)[0]
+              opt_off = pe_off + 24
+              dd_off = opt_off + 112
+              imp_rva, _ = struct.unpack_from('<II', data, dd_off + 8)
+              num_sec = struct.unpack_from('<H', data, pe_off + 6)[0]
+              opt_sz = struct.unpack_from('<H', data, pe_off + 20)[0]
+              sec_off = opt_off + opt_sz
+              secs = [struct.unpack_from('<IIII', data, sec_off + i*40 + 8) for i in range(num_sec)]
+              def rva2off(rva):
+                  for vsz, va, rsz, ra in secs:
+                      if va <= rva < va + max(vsz, rsz): return ra + (rva - va)
+                  return None
+              off = rva2off(imp_rva)
+              non_sys = []
+              while off is not None:
+                  ilt, ts, fwd, name_rva, iat = struct.unpack_from('<IIIII', data, off)
+                  if name_rva == 0: break
+                  no = rva2off(name_rva)
+                  dll = data[no:data.index(b'\x00', no)].decode('ascii', 'ignore')
+                  if dll.lower() not in sys32 and not dll.lower().startswith(('api-ms-win-', 'ext-ms-')):
+                      non_sys.append(dll)
+                  off += 20
+              print(path, 'NON_SYSTEM_DLLS:', non_sys)
+              if non_sys:
+                  sys.exit(1)
+          "@
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $p1 = Start-Process -FilePath "build\desktop\VMP.exe" -ArgumentList "--version" -PassThru
+          if (-not $p1.WaitForExit(15000) -or $p1.ExitCode -ne 0) { Write-Error "VMP.exe --version failed"; exit 1 }
+
+          $p2 = Start-Process -FilePath "build\cli\vmp-cli.exe" -ArgumentList "--version" -NoNewWindow -PassThru
+          if (-not $p2.WaitForExit(15000) -or $p2.ExitCode -ne 0) { Write-Error "vmp-cli.exe --version failed"; exit 1 }
+
+      - name: Package Windows Release (Single EXE, Standard, Portable & CLI)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # Direct standalone single-file EXEs
+          Copy-Item build\desktop\VMP.exe dist\VMP-v0.0.5-beta-Windows-x64.exe -Force
+          Copy-Item build\cli\vmp-cli.exe dist\vmp-cli-v0.0.5-beta-Windows-x64.exe -Force
+
+          # 1. Package Standard Windows Release (.zip)
+          $PKG_STD = "dist\VMP-v0.0.5-beta-Windows-x64"
+          Remove-Item -Recurse -Force $PKG_STD -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path "$PKG_STD\scripts" | Out-Null
+          Copy-Item build\desktop\VMP.exe "$PKG_STD\VMP.exe" -Force
+          Copy-Item build\cli\vmp-cli.exe "$PKG_STD\vmp-cli.exe" -Force
+          if (Test-Path desktop\scripts\vmp_yt_resolve.py) {
+            Copy-Item desktop\scripts\vmp_yt_resolve.py "$PKG_STD\scripts\" -Force
           }
+          Copy-Item README.md "$PKG_STD\" -Force
+          Copy-Item LICENSE "$PKG_STD\" -Force
+          Compress-Archive -Path "$PKG_STD\*" -DestinationPath "dist\VMP-v0.0.5-beta-Windows-x64.zip" -Force
 
-          # 1. Package Standard Windows Release
-          PKG_STD="VMP-v0.0.5-beta-Windows-x64"
-          rm -rf "${ROOT_DIR}/dist/${PKG_STD}"
-          mkdir -p "${ROOT_DIR}/dist/${PKG_STD}/bin" "${ROOT_DIR}/dist/${PKG_STD}/scripts"
+          # 2. Package Portable Windows Release (.zip with local config.ini)
+          $PKG_PORTABLE = "dist\VMP-v0.0.5-beta-Windows-Portable"
+          Remove-Item -Recurse -Force $PKG_PORTABLE -ErrorAction SilentlyContinue
+          Copy-Item -Recurse $PKG_STD $PKG_PORTABLE
+          "[General]`nportable_mode=true" | Set-Content -Path "$PKG_PORTABLE\config.ini" -Encoding ASCII
+          Compress-Archive -Path "$PKG_PORTABLE\*" -DestinationPath "dist\VMP-v0.0.5-beta-Windows-Portable.zip" -Force
 
-          cp "${ROOT_DIR}/build/desktop/VMP.exe" "${ROOT_DIR}/dist/${PKG_STD}/bin/VMP.exe"
-          cp "${ROOT_DIR}/build/cli/vmp-cli.exe" "${ROOT_DIR}/dist/${PKG_STD}/bin/vmp-cli.exe"
-
-          if [ -f "${ROOT_DIR}/desktop/scripts/vmp_yt_resolve.py" ]; then
-            cp "${ROOT_DIR}/desktop/scripts/vmp_yt_resolve.py" "${ROOT_DIR}/dist/${PKG_STD}/scripts/"
-          fi
-          cp "${ROOT_DIR}/README.md" "${ROOT_DIR}/dist/${PKG_STD}/"
-          cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/dist/${PKG_STD}/"
-
-          copy_ucrt64_dlls "${ROOT_DIR}/dist/${PKG_STD}/bin" VMP.exe vmp-cli.exe
-          (cd "${ROOT_DIR}/dist/${PKG_STD}" && cmake -E tar "cf" "../${PKG_STD}.zip" --format=zip bin scripts README.md LICENSE)
-
-          # 2. Package Portable Windows Release (with local config.ini)
-          PKG_PORTABLE="VMP-v0.0.5-beta-Windows-Portable"
-          rm -rf "${ROOT_DIR}/dist/${PKG_PORTABLE}"
-          cp -r "${ROOT_DIR}/dist/${PKG_STD}" "${ROOT_DIR}/dist/${PKG_PORTABLE}"
-          printf '[General]\nportable_mode=true\n' > "${ROOT_DIR}/dist/${PKG_PORTABLE}/bin/config.ini"
-          (cd "${ROOT_DIR}/dist/${PKG_PORTABLE}" && cmake -E tar "cf" "../${PKG_PORTABLE}.zip" --format=zip bin scripts README.md LICENSE)
-
-          # 3. Package Standalone Windows CLI Release
-          PKG_CLI="vmp-cli-v0.0.5-beta-Windows-x64"
-          rm -rf "${ROOT_DIR}/dist/${PKG_CLI}"
-          mkdir -p "${ROOT_DIR}/dist/${PKG_CLI}/bin"
-          cp "${ROOT_DIR}/build/cli/vmp-cli.exe" "${ROOT_DIR}/dist/${PKG_CLI}/bin/vmp-cli.exe"
-          CLI_FILES=(bin LICENSE)
-          if [ -f "${ROOT_DIR}/cli/README.md" ]; then
-            cp "${ROOT_DIR}/cli/README.md" "${ROOT_DIR}/dist/${PKG_CLI}/"
-            CLI_FILES+=(README.md)
-          fi
-          cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/dist/${PKG_CLI}/"
-
-          copy_ucrt64_dlls "${ROOT_DIR}/dist/${PKG_CLI}/bin" vmp-cli.exe
-          (cd "${ROOT_DIR}/dist/${PKG_CLI}" && cmake -E tar "cf" "../${PKG_CLI}.zip" --format=zip "${CLI_FILES[@]}")
-
-          # 4. Smoke-test standalone binaries in a clean Windows PATH (without /ucrt64/bin)
-          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_STD}/bin/VMP.exe" --version
-          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_STD}/bin/vmp-cli.exe" --version
-          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_CLI}/bin/vmp-cli.exe" --version
+          # 3. Package Standalone Windows CLI Release (.zip)
+          $PKG_CLI = "dist\vmp-cli-v0.0.5-beta-Windows-x64"
+          Remove-Item -Recurse -Force $PKG_CLI -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $PKG_CLI | Out-Null
+          Copy-Item build\cli\vmp-cli.exe "$PKG_CLI\vmp-cli.exe" -Force
+          if (Test-Path cli\README.md) {
+            Copy-Item cli\README.md "$PKG_CLI\" -Force
+          }
+          Copy-Item LICENSE "$PKG_CLI\" -Force
+          Compress-Archive -Path "$PKG_CLI\*" -DestinationPath "dist\vmp-cli-v0.0.5-beta-Windows-x64.zip" -Force
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
         with:
           name: vmp-windows-x64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.exe
 
   build-macos:
     name: Build macOS Binaries (CLI, Desktop .app & .dmg)
@@ -198,6 +207,7 @@ jobs:
             release-artifacts/*.tar.gz
             release-artifacts/*.zip
             release-artifacts/*.dmg
+            release-artifacts/*.exe
           draft: false
           prerelease: false
           generate_release_notes: true

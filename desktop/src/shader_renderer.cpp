@@ -9,7 +9,11 @@
 #include <algorithm>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#if __has_include(<fribidi.h>)
 #include <fribidi.h>
+#else
+#include <fribidi/fribidi.h>
+#endif
 
 static std::string fmt_time_short(double sec, bool force_hours = false) {
     int total = static_cast<int>(std::max(0.0, sec));

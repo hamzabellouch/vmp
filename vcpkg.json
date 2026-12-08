@@ -1,0 +1,23 @@
+{
+  "name": "vmp",
+  "version-string": "0.0.5-beta",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "features": [
+        "avcodec",
+        "avformat",
+        "swresample",
+        "swscale",
+        "dav1d",
+        "vpx",
+        "opus",
+        "openssl"
+      ]
+    },
+    "sdl2",
+    "glfw3",
+    "freetype",
+    "fribidi"
+  ]
+}

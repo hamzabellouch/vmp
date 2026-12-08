@@ -15,32 +15,83 @@ if(NOT TARGET vmp_core)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_BINARY_DIR}/core)
 endif()
 
-find_package(PkgConfig REQUIRED)
+if(MSVC OR DEFINED VCPKG_TARGET_TRIPLET)
+    find_package(glfw3 CONFIG REQUIRED)
+    find_package(Freetype REQUIRED)
+    find_path(FRIBIDI_INCLUDE_DIRS NAMES fribidi/fribidi.h REQUIRED)
+    find_library(FRIBIDI_LIBRARIES NAMES fribidi REQUIRED)
 
-pkg_check_modules(GLFW REQUIRED glfw3)
-if(WIN32)
     set(GL_LIBRARIES opengl32)
     set(GL_INCLUDE_DIRS "")
     set(GL_LIBRARY_DIRS "")
     set(EXTRA_WIN_LIBS comdlg32 shell32 ole32)
-elseif(APPLE)
-    find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
-    find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
-    find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
-    find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
-    set(GL_LIBRARIES ${OPENGL_FRAMEWORK})
-    set(GL_INCLUDE_DIRS "")
-    set(GL_LIBRARY_DIRS "")
-    set(EXTRA_WIN_LIBS ${COCOA_FRAMEWORK} ${IOKIT_FRAMEWORK} ${COREVIDEO_FRAMEWORK})
-else()
-    pkg_check_modules(GL REQUIRED gl)
-    set(EXTRA_WIN_LIBS "")
-endif()
-pkg_check_modules(FREETYPE REQUIRED freetype2)
-pkg_check_modules(FRIBIDI REQUIRED fribidi)
+    if(TARGET SDL2::SDL2main)
+        list(APPEND EXTRA_WIN_LIBS SDL2::SDL2main)
+    endif()
 
-if(NOT WIN32 AND NOT APPLE)
-    pkg_check_modules(DBUS dbus-1)
+    set(DESKTOP_DEP_INCLUDES
+        ${FRIBIDI_INCLUDE_DIRS}
+    )
+    set(DESKTOP_DEP_LIB_DIRS "")
+    set(DESKTOP_DEP_LIBS
+        glfw
+        ${GL_LIBRARIES}
+        Freetype::Freetype
+        ${FRIBIDI_LIBRARIES}
+        ${EXTRA_WIN_LIBS}
+    )
+    add_compile_definitions(FRIBIDI_LIB_STATIC FRIBIDI_STATIC)
+else()
+    find_package(PkgConfig REQUIRED)
+
+    pkg_check_modules(GLFW REQUIRED glfw3)
+    if(WIN32)
+        set(GL_LIBRARIES opengl32)
+        set(GL_INCLUDE_DIRS "")
+        set(GL_LIBRARY_DIRS "")
+        set(EXTRA_WIN_LIBS comdlg32 shell32 ole32)
+    elseif(APPLE)
+        find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
+        find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+        find_library(IOKIT_FRAMEWORK IOKit REQUIRED)
+        find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+        set(GL_LIBRARIES ${OPENGL_FRAMEWORK})
+        set(GL_INCLUDE_DIRS "")
+        set(GL_LIBRARY_DIRS "")
+        set(EXTRA_WIN_LIBS ${COCOA_FRAMEWORK} ${IOKIT_FRAMEWORK} ${COREVIDEO_FRAMEWORK})
+    else()
+        pkg_check_modules(GL REQUIRED gl)
+        set(EXTRA_WIN_LIBS "")
+    endif()
+    pkg_check_modules(FREETYPE REQUIRED freetype2)
+    pkg_check_modules(FRIBIDI REQUIRED fribidi)
+
+    if(NOT WIN32 AND NOT APPLE)
+        pkg_check_modules(DBUS dbus-1)
+    endif()
+
+    set(DESKTOP_DEP_INCLUDES
+        ${GLFW_INCLUDE_DIRS}
+        ${GL_INCLUDE_DIRS}
+        ${FREETYPE_INCLUDE_DIRS}
+        ${FRIBIDI_INCLUDE_DIRS}
+        ${DBUS_INCLUDE_DIRS}
+    )
+    set(DESKTOP_DEP_LIB_DIRS
+        ${GLFW_LIBRARY_DIRS}
+        ${GL_LIBRARY_DIRS}
+        ${FREETYPE_LIBRARY_DIRS}
+        ${FRIBIDI_LIBRARY_DIRS}
+        ${DBUS_LIBRARY_DIRS}
+    )
+    set(DESKTOP_DEP_LIBS
+        ${GLFW_LIBRARIES}
+        ${GL_LIBRARIES}
+        ${FREETYPE_LIBRARIES}
+        ${FRIBIDI_LIBRARIES}
+        ${DBUS_LIBRARIES}
+        ${EXTRA_WIN_LIBS}
+    )
 endif()
 
 set(DESKTOP_SOURCES
@@ -80,30 +131,17 @@ endif()
 
 target_include_directories(vmp_engine PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${GLFW_INCLUDE_DIRS}
-    ${GL_INCLUDE_DIRS}
-    ${FREETYPE_INCLUDE_DIRS}
-    ${FRIBIDI_INCLUDE_DIRS}
-    ${DBUS_INCLUDE_DIRS}
+    ${DESKTOP_DEP_INCLUDES}
 )
 
 target_link_directories(vmp_engine PRIVATE
-    ${GLFW_LIBRARY_DIRS}
-    ${GL_LIBRARY_DIRS}
-    ${FREETYPE_LIBRARY_DIRS}
-    ${FRIBIDI_LIBRARY_DIRS}
-    ${DBUS_LIBRARY_DIRS}
+    ${DESKTOP_DEP_LIB_DIRS}
 )
 
 target_link_libraries(vmp_engine
     PRIVATE
     vmp_core
-    ${GLFW_LIBRARIES}
-    ${GL_LIBRARIES}
-    ${FREETYPE_LIBRARIES}
-    ${FRIBIDI_LIBRARIES}
-    ${DBUS_LIBRARIES}
-    ${EXTRA_WIN_LIBS}
+    ${DESKTOP_DEP_LIBS}
 )
 
 set_target_properties(vmp_engine PROPERTIES OUTPUT_NAME "VMP")
@@ -120,37 +158,29 @@ if(NOT WIN32 AND NOT APPLE)
     )
 endif()
 
-# Target 2: Shared Library (libvmp.so)
-add_library(vmp SHARED
-    src/shader_renderer.cpp
-)
-target_include_directories(vmp PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${GLFW_INCLUDE_DIRS}
-    ${GL_INCLUDE_DIRS}
-    ${FREETYPE_INCLUDE_DIRS}
-    ${FRIBIDI_INCLUDE_DIRS}
-)
-target_link_directories(vmp PRIVATE
-    ${GLFW_LIBRARY_DIRS}
-    ${GL_LIBRARY_DIRS}
-    ${FREETYPE_LIBRARY_DIRS}
-    ${FRIBIDI_LIBRARY_DIRS}
-)
-target_link_libraries(vmp
-    PRIVATE
-    vmp_core
-    ${GLFW_LIBRARIES}
-    ${GL_LIBRARIES}
-    ${FREETYPE_LIBRARIES}
-    ${FRIBIDI_LIBRARIES}
-    ${EXTRA_WIN_LIBS}
-)
-if(NOT MSVC)
-    target_compile_options(vmp PRIVATE -O3 -flto -ffast-math -fomit-frame-pointer -pthread)
-    target_link_options(vmp PRIVATE -flto -pthread)
+if(NOT WIN32)
+    # Target 2: Shared Library (libvmp.so / libvmp.dylib)
+    add_library(vmp SHARED
+        src/shader_renderer.cpp
+    )
+    target_include_directories(vmp PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${DESKTOP_DEP_INCLUDES}
+    )
+    target_link_directories(vmp PRIVATE
+        ${DESKTOP_DEP_LIB_DIRS}
+    )
+    target_link_libraries(vmp
+        PRIVATE
+        vmp_core
+        ${DESKTOP_DEP_LIBS}
+    )
+    if(NOT MSVC)
+        target_compile_options(vmp PRIVATE -O3 -flto -ffast-math -fomit-frame-pointer -pthread)
+        target_link_options(vmp PRIVATE -flto -pthread)
+    endif()
+    set_target_properties(vmp PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
+    install(TARGETS vmp DESTINATION lib)
 endif()
-set_target_properties(vmp PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
 
 install(TARGETS vmp_engine DESTINATION bin)
-install(TARGETS vmp DESTINATION lib)
