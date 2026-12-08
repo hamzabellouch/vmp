@@ -31,7 +31,7 @@ You do **not** need to compile the source code yourself to use VMP. Pre-compiled
 
 #### 🪟 Windows Packages:
 * **Installer Desktop (`.exe`):** **`VMP-v0.0.5-beta-Windows-Setup.exe`** — Standard Windows setup wizard (installs to `Program Files\VMP`, creates Start Menu & Desktop shortcuts, registers uninstaller, and supports video file associations).
-* **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-Windows-Portable.zip`** — Single standalone `VMP.exe` ready to extract and run directly without installation.
+* **Portable Desktop (`.exe`):** **`VMP-v0.0.5-beta-Windows-Portable.exe`** — Single standalone executable ready to run directly without installation or extraction.
 
 #### 🍏 macOS Packages:
 * **Standard Desktop (`.dmg` / `.tar.gz`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.

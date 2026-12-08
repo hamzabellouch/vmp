@@ -666,7 +666,7 @@ void ShaderRenderer::render(int window_width, int window_height, bool menu_bar_v
         return;
     }
 
-    float menu_h = menu_bar_visible ? 26.0f : 0.0f;
+    float menu_h = menu_bar_visible ? kMenuBarHeight : 0.0f;
     int video_viewport_h = std::max(1, window_height - static_cast<int>(menu_h));
     glViewport(0, 0, window_width, video_viewport_h);
 
@@ -1562,7 +1562,7 @@ WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool 
     if (win_w <= 0 || win_h <= 0) return geom;
 
     geom.scale = std::clamp(std::min(static_cast<float>(win_w) / 1280.0f, static_cast<float>(win_h) / 720.0f), 0.85f, 1.8f);
-    geom.header_y = is_fullscreen ? 0.0f : 26.0f;
+    geom.header_y = is_fullscreen ? 0.0f : kMenuBarHeight;
     geom.header_h = 44.0f;
 
     geom.center_x = win_w / 2.0f;
@@ -1693,7 +1693,7 @@ GalleryGeometry ShaderRenderer::get_gallery_geometry(int win_w, int win_h, size_
     GalleryGeometry g;
     if (win_w <= 0 || win_h <= 0) return g;
 
-    float menu_bar_h = is_fullscreen ? 0.0f : 26.0f;
+    float menu_bar_h = is_fullscreen ? 0.0f : kMenuBarHeight;
     g.header_y = menu_bar_h;
     g.header_h = 56.0f;
     g.grid_top = g.header_y + g.header_h + 18.0f;
@@ -2002,58 +2002,87 @@ void ShaderRenderer::init_vlc_menus() {
     VlcMenuCategory help;
     help.title = "Help";
     help.items = {
+        {"Check for Updates...", "", VlcMenuAction::HELP_CHECK_UPDATES},
         {"About VMP (Video Max Player)", "", VlcMenuAction::HELP_ABOUT}
     };
 
     vlc_menus = { media, playback, audio, video, subtitle, tools, view, help };
 }
 
+namespace {
+struct MenuBoxRect {
+    float x;
+    float y;
+    float w;
+    float h;
+};
+
+MenuBoxRect compute_dropdown_rect(int win_w, int win_h, float cat_x, size_t item_count, float custom_x, float custom_y) {
+    float card_w = ShaderRenderer::kDropdownWidth;
+    float card_h = static_cast<float>(item_count) * ShaderRenderer::kMenuItemHeight + 8.0f;
+    float drop_x = (custom_x >= 0.0f) ? custom_x : std::max(4.0f, std::min(cat_x, static_cast<float>(win_w) - card_w - 10.0f));
+    float drop_y = (custom_y >= 0.0f) ? custom_y : ShaderRenderer::kMenuBarHeight;
+    if (drop_y + card_h > static_cast<float>(win_h) - 10.0f) {
+        drop_y = std::max(0.0f, static_cast<float>(win_h) - card_h - 10.0f);
+    }
+    return {drop_x, drop_y, card_w, card_h};
+}
+
+MenuBoxRect compute_context_root_rect(int win_w, int win_h, float ctx_x, float ctx_y, size_t cat_count) {
+    float card_w = ShaderRenderer::kContextCardWidth;
+    float card_h = static_cast<float>(cat_count) * ShaderRenderer::kMenuItemHeight + 8.0f;
+    float root_x = std::max(4.0f, std::min(ctx_x, static_cast<float>(win_w) - card_w - 10.0f));
+    float root_y = std::max(4.0f, std::min(ctx_y, static_cast<float>(win_h) - card_h - 10.0f));
+    return {root_x, root_y, card_w, card_h};
+}
+} // namespace
+
 void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, double mouse_y,
                                          int active_menu_idx, float menu_alpha) {
     if (win_w <= 0 || win_h <= 0 || menu_alpha <= 0.01f) return;
     init_vlc_menus();
 
-    float menu_h = 26.0f;
-    float font_sz = 13.0f;
+    float menu_h = kMenuBarHeight;
+    float font_sz = 14.5f;
 
-    // VLC Menu Bar dark background: exact same color as Kali Linux window titlebar (#23252e / RGB 35, 37, 46)
-    // Seamlessly merged with the window title as if they are one, exactly like in VLC
-    draw_ui_rect(0, 0, static_cast<float>(win_w), menu_h, 0.137f, 0.145f, 0.180f, 1.0f, menu_alpha, win_w, win_h);
-    // Subtle bottom border line (#1a1b22) before the video viewport
-    draw_ui_rect(0, menu_h - 1.0f, static_cast<float>(win_w), 1.0f, 0.10f, 0.11f, 0.14f, 0.75f, menu_alpha, win_w, win_h);
+    // Midnight Navy menu bar (#1A212D / RGB 26, 33, 45) matching Zero and Windows dark titlebar
+    draw_ui_rect(0, 0, static_cast<float>(win_w), menu_h, 0.102f, 0.129f, 0.176f, 1.0f, menu_alpha, win_w, win_h);
+    // Subtle Midnight border (#283548 / RGB 40, 53, 72) separating menu bar from viewport
+    draw_ui_rect(0, menu_h - 1.0f, static_cast<float>(win_w), 1.0f, 0.157f, 0.208f, 0.282f, 0.85f, menu_alpha, win_w, win_h);
 
-    float text_y = 7.0f;
+    float text_y = 9.0f;
     float cur_x = 8.0f;
+    float pad_x = 12.0f;
 
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
         auto& cat = vlc_menus[i];
         float text_w = get_text_width(cat.title, font_sz);
         cat.x = cur_x;
-        cat.width = std::round(text_w + 16.0f);
+        cat.width = std::round(text_w + pad_x * 2.0f);
 
         bool is_active = (static_cast<int>(i) == active_menu_idx);
         bool is_hovered = (mouse_x >= cat.x && mouse_x < cat.x + cat.width &&
                            mouse_y >= 0.0 && mouse_y < menu_h);
 
         if (is_active) {
-            // VLC active menu item highlight (when clicked / open)
-            draw_ui_rounded_rect(cat.x, 2.0f, cat.width, menu_h - 4.0f, 3.0f, 
-                                 0.0f, 0.45f, 0.85f, 0.65f, menu_alpha, win_w, win_h);
-            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
+            // Active menu pill (#0078D7 Windows Accent Blue)
+            draw_ui_rounded_rect(cat.x, 3.0f, cat.width, menu_h - 6.0f, 4.0f,
+                                 0.0f, 0.471f, 0.843f, 0.85f, menu_alpha, win_w, win_h);
+            draw_ui_text(cat.title, cat.x + pad_x, text_y, font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
         } else if (is_hovered) {
-            // Interactive hover highlight like real native desktop menus
-            draw_ui_rounded_rect(cat.x, 2.0f, cat.width, menu_h - 4.0f, 3.0f, 
-                                 1.0f, 1.0f, 1.0f, 0.12f, menu_alpha, win_w, win_h);
-            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
+            // Hover pill (#2C3A50)
+            draw_ui_rounded_rect(cat.x, 3.0f, cat.width, menu_h - 6.0f, 4.0f,
+                                 0.173f, 0.227f, 0.314f, 0.90f, menu_alpha, win_w, win_h);
+            draw_ui_text(cat.title, cat.x + pad_x, text_y, font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
         } else {
-            // Normal state: clean, high-contrast readable text
-            draw_ui_text(cat.title, cat.x + 8.0f, text_y, font_sz, 
-                         0.92f, 0.94f, 0.96f, 0.95f, menu_alpha, win_w, win_h);
+            // Normal state: Clean Silver White (#E2E8F0)
+            draw_ui_text(cat.title, cat.x + pad_x, text_y, font_sz,
+                         0.886f, 0.910f, 0.941f, 0.98f, menu_alpha, win_w, win_h);
         }
 
-        cur_x += cat.width + 1.0f;
+        cur_x += cat.width + 2.0f;
     }
 }
 
@@ -2064,48 +2093,40 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
     const auto& cat = vlc_menus[menu_idx];
     if (cat.items.empty()) return;
 
-    float menu_h = 26.0f;
-    float card_w = 260.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(cat.items.size()) * item_h + 8.0f;
+    MenuBoxRect box = compute_dropdown_rect(win_w, win_h, cat.x, cat.items.size(), custom_x, custom_y);
+    float item_h = kMenuItemHeight;
 
-    float drop_x = (custom_x >= 0.0f) ? custom_x : std::max(4.0f, std::min(cat.x, static_cast<float>(win_w) - card_w - 10.0f));
-    float drop_y = (custom_y >= 0.0f) ? custom_y : menu_h;
-    if (drop_y + card_h > static_cast<float>(win_h) - 10.0f) {
-        drop_y = std::max(0.0f, static_cast<float>(win_h) - card_h - 10.0f);
-    }
+    // Dropdown Outer Border (#283548)
+    draw_ui_rounded_rect(box.x - 1.0f, box.y - 1.0f, box.w + 2.0f, box.h + 2.0f, 6.0f,
+                         0.157f, 0.208f, 0.282f, 0.95f, 1.0f, win_w, win_h);
 
-    // Dropdown Outer Border (VLC dark gray border)
-    draw_ui_rounded_rect(drop_x - 1.0f, drop_y - 1.0f, card_w + 2.0f, card_h + 2.0f, 4.0f, 
-                         0.23f, 0.25f, 0.30f, 0.95f, 1.0f, win_w, win_h);
-
-    // Dropdown Background Panel (VLC dark card #20232b)
-    draw_ui_rounded_rect(drop_x, drop_y, card_w, card_h, 3.0f, 
-                         0.125f, 0.135f, 0.17f, 0.98f, 1.0f, win_w, win_h);
+    // Dropdown Background Panel (#1A212D)
+    draw_ui_rounded_rect(box.x, box.y, box.w, box.h, 5.0f,
+                         0.102f, 0.129f, 0.176f, 0.98f, 1.0f, win_w, win_h);
 
     for (size_t i = 0; i < cat.items.size(); ++i) {
         const auto& item = cat.items[i];
-        float it_y = drop_y + 4.0f + static_cast<float>(i) * item_h;
-        float item_text_y = it_y + 7.0f;
+        float it_y = box.y + 4.0f + static_cast<float>(i) * item_h;
+        float item_text_y = it_y + 8.0f;
 
-        bool it_hover = (mouse_x >= drop_x + 2.0f && mouse_x <= drop_x + card_w - 2.0f &&
+        bool it_hover = (mouse_x >= box.x + 2.0f && mouse_x <= box.x + box.w - 2.0f &&
                          mouse_y >= it_y && mouse_y < it_y + item_h);
 
         if (it_hover) {
-            draw_ui_rounded_rect(drop_x + 2.0f, it_y, card_w - 4.0f, item_h, 3.0f, 
-                                 0.0f, 0.42f, 0.80f, 0.75f, 1.0f, win_w, win_h);
-            draw_ui_text(item.label, drop_x + 12.0f, item_text_y, 13.0f, 
+            draw_ui_rounded_rect(box.x + 3.0f, it_y + 1.0f, box.w - 6.0f, item_h - 2.0f, 4.0f,
+                                 0.0f, 0.471f, 0.843f, 0.88f, 1.0f, win_w, win_h);
+            draw_ui_text(item.label, box.x + 14.0f, item_text_y, 14.0f,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(item.label, drop_x + 12.0f, item_text_y, 13.0f, 
-                         0.92f, 0.94f, 0.96f, 0.95f, 1.0f, win_w, win_h);
+            draw_ui_text(item.label, box.x + 14.0f, item_text_y, 14.0f,
+                         0.886f, 0.910f, 0.941f, 0.98f, 1.0f, win_w, win_h);
         }
 
         if (!item.shortcut.empty()) {
-            float sc_w = get_text_width(item.shortcut, 12.0f);
-            float sc_x = drop_x + card_w - sc_w - 12.0f;
-            draw_ui_text(item.shortcut, sc_x, item_text_y, 12.0f, 
-                         0.60f, 0.66f, 0.75f, 0.90f, 1.0f, win_w, win_h);
+            float sc_w = get_text_width(item.shortcut, 12.5f);
+            float sc_x = box.x + box.w - sc_w - 14.0f;
+            draw_ui_text(item.shortcut, sc_x, item_text_y + 1.0f, 12.5f,
+                         it_hover ? 0.92f : 0.553f, it_hover ? 0.95f : 0.608f, it_hover ? 1.0f : 0.690f, 0.95f, 1.0f, win_w, win_h);
         }
     }
 }
@@ -2113,8 +2134,7 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
 int ShaderRenderer::hit_test_vlc_menu_bar(int win_w, int win_h, double mouse_x, double mouse_y) {
     if (win_w <= 0 || win_h <= 0) return -1;
     init_vlc_menus();
-    float menu_h = 26.0f;
-    if (mouse_y < 0.0 || mouse_y > menu_h) return -1;
+    if (mouse_y < 0.0 || mouse_y > kMenuBarHeight) return -1;
 
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
         if (mouse_x >= vlc_menus[i].x && mouse_x < vlc_menus[i].x + vlc_menus[i].width) {
@@ -2133,25 +2153,15 @@ VlcMenuAction ShaderRenderer::hit_test_vlc_dropdown(int win_w, int win_h, double
     const auto& cat = vlc_menus[menu_idx];
     if (cat.items.empty()) return VlcMenuAction::NONE;
 
-    float menu_h = 26.0f;
-    float card_w = 260.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(cat.items.size()) * item_h + 8.0f;
-
-    float drop_x = (custom_x >= 0.0f) ? custom_x : std::max(4.0f, std::min(cat.x, static_cast<float>(win_w) - card_w - 10.0f));
-    float drop_y = (custom_y >= 0.0f) ? custom_y : menu_h;
-    if (drop_y + card_h > static_cast<float>(win_h) - 10.0f) {
-        drop_y = std::max(0.0f, static_cast<float>(win_h) - card_h - 10.0f);
-    }
-
-    if (mouse_x < drop_x || mouse_x > drop_x + card_w ||
-        mouse_y < drop_y || mouse_y > drop_y + card_h) {
+    MenuBoxRect box = compute_dropdown_rect(win_w, win_h, cat.x, cat.items.size(), custom_x, custom_y);
+    if (mouse_x < box.x || mouse_x > box.x + box.w ||
+        mouse_y < box.y || mouse_y > box.y + box.h) {
         return VlcMenuAction::NONE;
     }
 
     for (size_t i = 0; i < cat.items.size(); ++i) {
-        float it_y = drop_y + 4.0f + static_cast<float>(i) * item_h;
-        if (mouse_y >= it_y && mouse_y < it_y + item_h) {
+        float it_y = box.y + 4.0f + static_cast<float>(i) * kMenuItemHeight;
+        if (mouse_y >= it_y && mouse_y < it_y + kMenuItemHeight) {
             return cat.items[i].action;
         }
     }
@@ -2163,17 +2173,9 @@ bool ShaderRenderer::is_mouse_inside_dropdown(int win_w, int win_h, double mouse
                                               int menu_idx, float custom_x, float custom_y) {
     if (win_w <= 0 || win_h <= 0 || menu_idx < 0 || menu_idx >= static_cast<int>(vlc_menus.size())) return false;
     const auto& cat = vlc_menus[menu_idx];
-    float menu_h = 26.0f;
-    float card_w = 260.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(cat.items.size()) * item_h + 8.0f;
-    float drop_x = (custom_x >= 0.0f) ? custom_x : std::max(4.0f, std::min(cat.x, static_cast<float>(win_w) - card_w - 10.0f));
-    float drop_y = (custom_y >= 0.0f) ? custom_y : menu_h;
-    if (drop_y + card_h > static_cast<float>(win_h) - 10.0f) {
-        drop_y = std::max(0.0f, static_cast<float>(win_h) - card_h - 10.0f);
-    }
-    return (mouse_x >= drop_x && mouse_x <= drop_x + card_w &&
-            mouse_y >= drop_y && mouse_y <= drop_y + card_h);
+    MenuBoxRect box = compute_dropdown_rect(win_w, win_h, cat.x, cat.items.size(), custom_x, custom_y);
+    return (mouse_x >= box.x && mouse_x <= box.x + box.w &&
+            mouse_y >= box.y && mouse_y <= box.y + box.h);
 }
 
 void ShaderRenderer::render_vlc_context_menu(int win_w, int win_h, double mouse_x, double mouse_y,
@@ -2181,49 +2183,45 @@ void ShaderRenderer::render_vlc_context_menu(int win_w, int win_h, double mouse_
     if (win_w <= 0 || win_h <= 0) return;
     init_vlc_menus();
 
-    float card_w = 170.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(vlc_menus.size()) * item_h + 8.0f;
+    MenuBoxRect root = compute_context_root_rect(win_w, win_h, ctx_x, ctx_y, vlc_menus.size());
+    float item_h = kMenuItemHeight;
 
-    float root_x = std::max(4.0f, std::min(ctx_x, static_cast<float>(win_w) - card_w - 10.0f));
-    float root_y = std::max(4.0f, std::min(ctx_y, static_cast<float>(win_h) - card_h - 10.0f));
-
-    // Outer border
-    draw_ui_rounded_rect(root_x - 1.0f, root_y - 1.0f, card_w + 2.0f, card_h + 2.0f, 4.0f,
-                         0.23f, 0.25f, 0.30f, 0.95f, 1.0f, win_w, win_h);
-    // Background
-    draw_ui_rounded_rect(root_x, root_y, card_w, card_h, 3.0f,
-                         0.125f, 0.135f, 0.17f, 0.98f, 1.0f, win_w, win_h);
+    // Outer border (#283548)
+    draw_ui_rounded_rect(root.x - 1.0f, root.y - 1.0f, root.w + 2.0f, root.h + 2.0f, 6.0f,
+                         0.157f, 0.208f, 0.282f, 0.95f, 1.0f, win_w, win_h);
+    // Background (#1A212D)
+    draw_ui_rounded_rect(root.x, root.y, root.w, root.h, 5.0f,
+                         0.102f, 0.129f, 0.176f, 0.98f, 1.0f, win_w, win_h);
 
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
-        float it_y = root_y + 4.0f + static_cast<float>(i) * item_h;
-        bool it_hover = (mouse_x >= root_x + 2.0f && mouse_x <= root_x + card_w - 2.0f &&
+        float it_y = root.y + 4.0f + static_cast<float>(i) * item_h;
+        bool it_hover = (mouse_x >= root.x + 2.0f && mouse_x <= root.x + root.w - 2.0f &&
                          mouse_y >= it_y && mouse_y < it_y + item_h);
         bool is_sub_active = (static_cast<int>(i) == active_submenu_idx);
 
-        float item_text_y = it_y + 7.0f;
+        float item_text_y = it_y + 8.0f;
         if (it_hover || is_sub_active) {
-            draw_ui_rounded_rect(root_x + 2.0f, it_y, card_w - 4.0f, item_h, 3.0f,
-                                 0.0f, 0.42f, 0.80f, 0.75f, 1.0f, win_w, win_h);
-            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, item_text_y, 13.0f,
+            draw_ui_rounded_rect(root.x + 3.0f, it_y + 1.0f, root.w - 6.0f, item_h - 2.0f, 4.0f,
+                                 0.0f, 0.471f, 0.843f, 0.88f, 1.0f, win_w, win_h);
+            draw_ui_text(vlc_menus[i].title, root.x + 14.0f, item_text_y, 14.0f,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root_x + card_w - 16.0f, item_text_y, 13.0f,
+            draw_ui_text(">", root.x + root.w - 18.0f, item_text_y, 14.0f,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(vlc_menus[i].title, root_x + 12.0f, item_text_y, 13.0f,
-                         0.92f, 0.94f, 0.96f, 0.95f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root_x + card_w - 16.0f, item_text_y, 13.0f,
-                         0.60f, 0.66f, 0.75f, 0.85f, 1.0f, win_w, win_h);
+            draw_ui_text(vlc_menus[i].title, root.x + 14.0f, item_text_y, 14.0f,
+                         0.886f, 0.910f, 0.941f, 0.98f, 1.0f, win_w, win_h);
+            draw_ui_text(">", root.x + root.w - 18.0f, item_text_y, 14.0f,
+                         0.553f, 0.608f, 0.690f, 0.90f, 1.0f, win_w, win_h);
         }
     }
 
     // Render active submenu if open
     if (active_submenu_idx >= 0 && active_submenu_idx < static_cast<int>(vlc_menus.size())) {
-        float sub_x = root_x + card_w + 2.0f;
-        if (sub_x + 260.0f > static_cast<float>(win_w)) {
-            sub_x = root_x - 262.0f;
+        float sub_x = root.x + root.w + 2.0f;
+        if (sub_x + kDropdownWidth > static_cast<float>(win_w)) {
+            sub_x = root.x - (kDropdownWidth + 2.0f);
         }
-        float sub_y = root_y + 4.0f + static_cast<float>(active_submenu_idx) * item_h;
+        float sub_y = root.y + 4.0f + static_cast<float>(active_submenu_idx) * item_h;
         render_vlc_dropdown(win_w, win_h, mouse_x, mouse_y, active_submenu_idx, sub_x, sub_y);
     }
 }
@@ -2233,21 +2231,15 @@ int ShaderRenderer::hit_test_vlc_context_menu_category(int win_w, int win_h, dou
     if (win_w <= 0 || win_h <= 0) return -1;
     init_vlc_menus();
 
-    float card_w = 170.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(vlc_menus.size()) * item_h + 8.0f;
-
-    float root_x = std::max(4.0f, std::min(ctx_x, static_cast<float>(win_w) - card_w - 10.0f));
-    float root_y = std::max(4.0f, std::min(ctx_y, static_cast<float>(win_h) - card_h - 10.0f));
-
-    if (mouse_x < root_x || mouse_x > root_x + card_w ||
-        mouse_y < root_y || mouse_y > root_y + card_h) {
+    MenuBoxRect root = compute_context_root_rect(win_w, win_h, ctx_x, ctx_y, vlc_menus.size());
+    if (mouse_x < root.x || mouse_x > root.x + root.w ||
+        mouse_y < root.y || mouse_y > root.y + root.h) {
         return -1;
     }
 
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
-        float it_y = root_y + 4.0f + static_cast<float>(i) * item_h;
-        if (mouse_y >= it_y && mouse_y < it_y + item_h) {
+        float it_y = root.y + 4.0f + static_cast<float>(i) * kMenuItemHeight;
+        if (mouse_y >= it_y && mouse_y < it_y + kMenuItemHeight) {
             return static_cast<int>(i);
         }
     }
@@ -2260,24 +2252,18 @@ bool ShaderRenderer::is_mouse_inside_context_menu(int win_w, int win_h, double m
     if (win_w <= 0 || win_h <= 0) return false;
     init_vlc_menus();
 
-    float card_w = 170.0f;
-    float item_h = 26.0f;
-    float card_h = static_cast<float>(vlc_menus.size()) * item_h + 8.0f;
-
-    float root_x = std::max(4.0f, std::min(ctx_x, static_cast<float>(win_w) - card_w - 10.0f));
-    float root_y = std::max(4.0f, std::min(ctx_y, static_cast<float>(win_h) - card_h - 10.0f));
-
-    if (mouse_x >= root_x && mouse_x <= root_x + card_w &&
-        mouse_y >= root_y && mouse_y <= root_y + card_h) {
+    MenuBoxRect root = compute_context_root_rect(win_w, win_h, ctx_x, ctx_y, vlc_menus.size());
+    if (mouse_x >= root.x && mouse_x <= root.x + root.w &&
+        mouse_y >= root.y && mouse_y <= root.y + root.h) {
         return true;
     }
 
     if (active_submenu_idx >= 0 && active_submenu_idx < static_cast<int>(vlc_menus.size())) {
-        float sub_x = root_x + card_w + 2.0f;
-        if (sub_x + 260.0f > static_cast<float>(win_w)) {
-            sub_x = root_x - 262.0f;
+        float sub_x = root.x + root.w + 2.0f;
+        if (sub_x + kDropdownWidth > static_cast<float>(win_w)) {
+            sub_x = root.x - (kDropdownWidth + 2.0f);
         }
-        float sub_y = root_y + 4.0f + static_cast<float>(active_submenu_idx) * item_h;
+        float sub_y = root.y + 4.0f + static_cast<float>(active_submenu_idx) * kMenuItemHeight;
         return is_mouse_inside_dropdown(win_w, win_h, mouse_x, mouse_y, active_submenu_idx, sub_x, sub_y);
     }
 

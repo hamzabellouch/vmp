@@ -25,7 +25,7 @@ if(MSVC OR DEFINED VCPKG_TARGET_TRIPLET)
     set(GL_LIBRARIES opengl32)
     set(GL_INCLUDE_DIRS "")
     set(GL_LIBRARY_DIRS "")
-    set(EXTRA_WIN_LIBS comdlg32 shell32 ole32)
+    set(EXTRA_WIN_LIBS comdlg32 shell32 ole32 dwmapi wininet gdiplus shlwapi)
     if(TARGET SDL2::SDL2main)
         list(APPEND EXTRA_WIN_LIBS SDL2::SDL2main)
     endif()
@@ -50,7 +50,7 @@ else()
         set(GL_LIBRARIES opengl32)
         set(GL_INCLUDE_DIRS "")
         set(GL_LIBRARY_DIRS "")
-        set(EXTRA_WIN_LIBS comdlg32 shell32 ole32)
+        set(EXTRA_WIN_LIBS comdlg32 shell32 ole32 dwmapi wininet gdiplus shlwapi)
     elseif(APPLE)
         find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
         find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
@@ -99,6 +99,7 @@ set(DESKTOP_SOURCES
     src/main_desktop.cpp
     src/shader_renderer.cpp
     src/mpris_manager.cpp
+    src/updater.cpp
 )
 
 if(WIN32)

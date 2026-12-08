@@ -19,6 +19,9 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <dwmapi.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
 #include <io.h>
 #define popen _popen
 #define pclose _pclose
@@ -37,6 +40,7 @@
 #include "thumbnail_generator.h"
 #include "config_manager.h"
 #include "mpris_manager.h"
+#include "updater.h"
 #include "material_icons_data.h"
 #include "app_icon_data.h"
 
@@ -572,6 +576,10 @@ int main(int argc, char** argv) {
         return -1;
     }
 
+#ifdef _WIN32
+    Updater::CleanupOldExecutable();
+#endif
+
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -596,6 +604,18 @@ int main(int argc, char** argv) {
         glfwTerminate();
         return -1;
     }
+
+#ifdef _WIN32
+    if (HWND win32_hwnd = glfwGetWin32Window(window)) {
+        BOOL dark_mode = TRUE;
+        DwmSetWindowAttribute(win32_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
+        DwmSetWindowAttribute(win32_hwnd, 19 /* legacy dark mode attr */, &dark_mode, sizeof(dark_mode));
+        COLORREF caption_color = RGB(26, 33, 45); // #1A212D Midnight Navy matching Menu Bar
+        DwmSetWindowAttribute(win32_hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption_color, sizeof(caption_color));
+        COLORREF title_text_color = RGB(226, 232, 240); // #E2E8F0 Clean Silver White
+        DwmSetWindowAttribute(win32_hwnd, 36 /* DWMWA_TEXT_COLOR */, &title_text_color, sizeof(title_text_color));
+    }
+#endif
 
     // Set Window Icon with multiple resolutions (128, 64, 48, 32, 16)
     // for crisp display across taskbars, alt-tab switchers, and window decorations
@@ -776,7 +796,7 @@ int main(int argc, char** argv) {
             video_h = 720;
         }
 
-        float menu_bar_h = 26.0f;
+        float menu_bar_h = ShaderRenderer::kMenuBarHeight;
         // Proportional comfortable medium bounds: ~70% to 75% max of monitor workarea (accounting for menu bar)
         float max_target_w = static_cast<float>(work_w) * 0.75f;
         float max_target_h = std::max(200.0f, static_cast<float>(work_h) * 0.75f - menu_bar_h);
@@ -1669,6 +1689,17 @@ int main(int argc, char** argv) {
                     }
                     break;
                 }
+                case VlcMenuAction::HELP_CHECK_UPDATES: {
+                    active_menu_idx = -1;
+                    context_menu_active = false;
+                    context_submenu_idx = -1;
+#ifdef _WIN32
+                    Updater::CheckForUpdates(glfwGetWin32Window(window));
+#else
+                    Updater::OpenReleasesPage();
+#endif
+                    break;
+                }
                 case VlcMenuAction::HELP_ABOUT: {
                     show_about_dialog = true;
                     active_menu_idx = -1;
@@ -1684,13 +1715,13 @@ int main(int argc, char** argv) {
         auto check_vlc_menu_click_fn = [&]() -> bool {
             if (context_menu_active) {
                 if (context_submenu_idx >= 0) {
-                    float card_w = 170.0f;
-                    float card_h = 8.0f * 26.0f + 8.0f;
+                    float card_w = ShaderRenderer::kContextCardWidth;
+                    float card_h = 8.0f * ShaderRenderer::kMenuItemHeight + 8.0f;
                     float root_x = std::max(4.0f, std::min(context_menu_x, static_cast<float>(width) - card_w - 10.0f));
                     float root_y = std::max(4.0f, std::min(context_menu_y, static_cast<float>(height) - card_h - 10.0f));
                     float sub_x = root_x + card_w + 2.0f;
-                    if (sub_x + 260.0f > static_cast<float>(width)) sub_x = root_x - 262.0f;
-                    float sub_y = root_y + 4.0f + static_cast<float>(context_submenu_idx) * 26.0f;
+                    if (sub_x + ShaderRenderer::kDropdownWidth > static_cast<float>(width)) sub_x = root_x - (ShaderRenderer::kDropdownWidth + 2.0f);
+                    float sub_y = root_y + 4.0f + static_cast<float>(context_submenu_idx) * ShaderRenderer::kMenuItemHeight;
 
                     VlcMenuAction action = renderer.hit_test_vlc_dropdown(width, height, mx, my, context_submenu_idx, sub_x, sub_y);
                     if (action != VlcMenuAction::NONE) {

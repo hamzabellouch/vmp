@@ -89,6 +89,7 @@ enum class VlcMenuAction {
     SUBTITLE_DELAY_PLUS,
     TOOLS_STATS,
     VIEW_GALLERY,
+    HELP_CHECK_UPDATES,
     HELP_ABOUT
 };
 
@@ -206,6 +207,11 @@ public:
                                float scroll_y, bool is_fullscreen = false, bool is_dragging_scrollbar = false);
     static GLuint create_rgb_texture(const uint8_t* rgb_data, int width, int height);
     float get_text_width(const std::string& text, float font_size);
+
+    static constexpr float kMenuBarHeight = 32.0f;
+    static constexpr float kMenuItemHeight = 30.0f;
+    static constexpr float kDropdownWidth = 280.0f;
+    static constexpr float kContextCardWidth = 185.0f;
 
     void render_vlc_menu_bar(int window_width, int window_height, double mouse_x, double mouse_y,
                             int active_menu_idx, float menu_alpha = 1.0f);

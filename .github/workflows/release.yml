@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build-linux:
@@ -42,6 +43,7 @@ jobs:
         with:
           name: cli-bin-linux-x86_64
           path: build/cli/vmp-cli
+          retention-days: 1
 
   build-windows:
     name: Build Windows Binaries (Single Static EXE)
@@ -141,12 +143,8 @@ jobs:
           & $iscc scripts\vmp_setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # 2. Package Portable Windows Release (single standalone VMP.exe)
-          $PKG_PORTABLE = "dist\VMP-v0.0.5-beta-Windows-Portable"
-          Remove-Item -Recurse -Force $PKG_PORTABLE -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path $PKG_PORTABLE | Out-Null
-          Copy-Item build\desktop\VMP.exe "$PKG_PORTABLE\VMP.exe" -Force
-          Compress-Archive -Path "$PKG_PORTABLE\*" -DestinationPath "dist\VMP-v0.0.5-beta-Windows-Portable.zip" -Force
+          # 2. Package Portable Windows Release (direct standalone .exe, no .zip)
+          Copy-Item build\desktop\VMP.exe "dist\VMP-v0.0.5-beta-Windows-Portable.exe" -Force
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -154,13 +152,14 @@ jobs:
           name: vmp-windows-x64
           path: |
             dist/VMP-*-Windows-Setup.exe
-            dist/VMP-*-Windows-Portable.zip
+            dist/VMP-*-Windows-Portable.exe
 
       - name: Upload Windows CLI Binary
         uses: actions/upload-artifact@v4
         with:
           name: cli-bin-windows-x64
           path: build\cli\vmp-cli.exe
+          retention-days: 1
 
   build-macos:
     name: Build macOS Binaries (CLI, Desktop .app & .dmg)
@@ -193,6 +192,7 @@ jobs:
         with:
           name: cli-bin-macos-arm64
           path: build/cli/vmp-cli
+          retention-days: 1
 
   create-release:
     name: Publish GitHub Release
@@ -251,3 +251,13 @@ jobs:
           git add -f windows-x64/vmp-cli.exe linux-x86_64/vmp-cli macos-arm64/vmp-cli
           git commit -m "chore(cli): update prebuilt CLI binaries (${{ github.ref_name }})"
           git push --force origin cli-bin
+
+      - name: Remove temporary CLI artifacts
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" --jq '.artifacts[] | select(.name | startswith("cli-bin-")) | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${id}"
+          done
