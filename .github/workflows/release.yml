@@ -87,6 +87,16 @@ jobs:
                   fi
                 done
               done
+              cp -u /ucrt64/bin/SDL3.dll . || true
+              if [ -f /ucrt64/bin/SDL3.dll ]; then
+                for dll in $(ntldd -R /ucrt64/bin/SDL3.dll 2>/dev/null | grep -iE "ucrt64[/\\\\]bin" | awk '{print $3}'); do
+                  local unix_dll
+                  unix_dll="$(cygpath -u "$dll" 2>/dev/null || echo "$dll")"
+                  if [ -f "$unix_dll" ]; then
+                    cp -u "$unix_dll" .
+                  fi
+                done
+              fi
               cp -u /ucrt64/bin/libwinpthread-1.dll . || true
               cp -u /ucrt64/bin/libstdc++-6.dll . || true
               cp -u /ucrt64/bin/libgcc_s_seh-1.dll . || true
@@ -131,6 +141,11 @@ jobs:
 
           copy_ucrt64_dlls "${ROOT_DIR}/dist/${PKG_CLI}/bin" vmp-cli.exe
           (cd "${ROOT_DIR}/dist/${PKG_CLI}" && cmake -E tar "cf" "../${PKG_CLI}.zip" --format=zip "${CLI_FILES[@]}")
+
+          # 4. Smoke-test standalone binaries in a clean Windows PATH (without /ucrt64/bin)
+          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_STD}/bin/VMP.exe" --version
+          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_STD}/bin/vmp-cli.exe" --version
+          timeout 15 env PATH="/c/Windows/System32:/c/Windows" "${ROOT_DIR}/dist/${PKG_CLI}/bin/vmp-cli.exe" --version
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4

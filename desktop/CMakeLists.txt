@@ -107,6 +107,9 @@ target_link_libraries(vmp_engine
 )
 
 set_target_properties(vmp_engine PROPERTIES OUTPUT_NAME "VMP")
+if(WIN32)
+    set_target_properties(vmp_engine PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 if(NOT WIN32 AND NOT APPLE)
     add_custom_target(vmp_desktop ALL
