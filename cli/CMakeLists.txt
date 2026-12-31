@@ -45,14 +45,19 @@ endif()
 if(MSVC)
     target_compile_options(vmp_cli PRIVATE /O2 /fp:fast)
 else()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(VMP_CLI_LTO_FLAG "-flto=auto")
+    else()
+        set(VMP_CLI_LTO_FLAG "-flto")
+    endif()
     target_compile_options(vmp_cli PRIVATE
         -O3
-        -flto
+        ${VMP_CLI_LTO_FLAG}
         -ffast-math
         -fomit-frame-pointer
         -pthread
     )
-    target_link_options(vmp_cli PRIVATE -flto -pthread)
+    target_link_options(vmp_cli PRIVATE ${VMP_CLI_LTO_FLAG} -pthread)
 endif()
 
 install(TARGETS vmp_cli DESTINATION bin)

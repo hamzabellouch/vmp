@@ -56,9 +56,24 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup MSVC Developer Environment
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { Write-Error "Visual Studio C++ build tools not found"; exit 1 }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          if (-not (Test-Path $vcvars)) { Write-Error "vcvars64.bat not found at $vcvars"; exit 1 }
+          $envLines = cmd /d /s /c "`"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $envLines | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              $k = $matches[1]
+              $v = $matches[2]
+              if ($k -and $k -notin @('PROMPT', 'COMSPEC', 'PSModulePath') -and $v -notmatch '[\r\n]') {
+                "$k=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              }
+            }
+          }
 
       - name: Cache vcpkg binary packages
         uses: actions/cache@v6
@@ -173,7 +188,15 @@ jobs:
       - name: Install Homebrew Dependencies
         run: |
           brew update
-          brew install cmake ninja pkg-config ffmpeg sdl2 glfw freetype fribidi
+          to_install=()
+          for pkg in cmake ninja pkg-config ffmpeg sdl2 glfw freetype fribidi; do
+            if ! brew list --versions "$pkg" >/dev/null 2>&1; then
+              to_install+=("$pkg")
+            fi
+          done
+          if [ "${#to_install[@]}" -gt 0 ]; then
+            brew install "${to_install[@]}"
+          fi
 
       - name: Build and Package macOS (Standard & Portable)
         run: |

@@ -125,14 +125,19 @@ endif()
 if(MSVC)
     target_compile_options(vmp_engine PRIVATE /O2 /fp:fast)
 else()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(VMP_LTO_FLAG "-flto=auto")
+    else()
+        set(VMP_LTO_FLAG "-flto")
+    endif()
     target_compile_options(vmp_engine PRIVATE
         -O3
-        -flto
+        ${VMP_LTO_FLAG}
         -ffast-math
         -fomit-frame-pointer
         -pthread
     )
-    target_link_options(vmp_engine PRIVATE -flto -pthread)
+    target_link_options(vmp_engine PRIVATE ${VMP_LTO_FLAG} -pthread)
 endif()
 
 target_include_directories(vmp_engine PRIVATE
@@ -182,8 +187,8 @@ if(NOT WIN32)
         ${DESKTOP_DEP_LIBS}
     )
     if(NOT MSVC)
-        target_compile_options(vmp PRIVATE -O3 -flto -ffast-math -fomit-frame-pointer -pthread)
-        target_link_options(vmp PRIVATE -flto -pthread)
+        target_compile_options(vmp PRIVATE -O3 ${VMP_LTO_FLAG} -ffast-math -fomit-frame-pointer -pthread)
+        target_link_options(vmp PRIVATE ${VMP_LTO_FLAG} -pthread)
     endif()
     set_target_properties(vmp PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 2)
     install(TARGETS vmp DESTINATION lib)

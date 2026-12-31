@@ -198,7 +198,7 @@ if [ -f "$ROOT_DIR/desktop/assets/icons/vmp_app_icon.svg" ]; then
 fi
 
 if [ -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" ]; then
-    cp -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" "$APPDIR/usr/share/metainfo/com.hamzabellouch.vmp.metainfo.xml"
+    cp -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" "$APPDIR/usr/share/metainfo/vmp.metainfo.xml"
 fi
 
 # Rename icon to match Icon=vmp in vmp.desktop for linuxdeploy

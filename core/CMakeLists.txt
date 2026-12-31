@@ -81,9 +81,14 @@ endif()
 if(MSVC)
     target_compile_options(vmp_core PRIVATE /O2 /fp:fast)
 else()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(VMP_CORE_LTO_FLAG "-flto=auto")
+    else()
+        set(VMP_CORE_LTO_FLAG "-flto")
+    endif()
     target_compile_options(vmp_core PRIVATE
         -O3
-        -flto
+        ${VMP_CORE_LTO_FLAG}
         -ffast-math
         -fomit-frame-pointer
         -pthread
