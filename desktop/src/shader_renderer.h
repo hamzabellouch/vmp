@@ -50,18 +50,23 @@ struct GalleryGeometry {
 struct WelcomeGeometry {
     float scale = 1.0f;
     float header_y = 0.0f;
-    float header_h = 44.0f;
+    float header_h = 0.0f;
     float center_x = 0.0f;
     float center_y = 0.0f;
-    float circle_r = 0.0f;
-    float cap1_x = 0.0f;
-    float cap1_y = 0.0f;
-    float cap1_w = 0.0f;
-    float cap1_h = 0.0f;
-    float cap2_x = 0.0f;
-    float cap2_y = 0.0f;
-    float cap2_w = 0.0f;
-    float cap2_h = 0.0f;
+    float outer_ring_r = 0.0f;
+    float inner_ring_r = 0.0f;
+    float dock_x = 0.0f;
+    float dock_y = 0.0f;
+    float dock_w = 0.0f;
+    float dock_h = 0.0f;
+    float btn_open_x = 0.0f;
+    float btn_open_w = 0.0f;
+    float btn_folder_x = 0.0f;
+    float btn_folder_w = 0.0f;
+    float btn_videos_x = 0.0f;
+    float btn_videos_w = 0.0f;
+    float btn_y = 0.0f;
+    float btn_h = 0.0f;
 };
 
 struct PlaylistChannel {
@@ -200,7 +205,7 @@ public:
                                             size_t options_count);
     static WelcomeGeometry get_welcome_geometry(int window_width, int window_height, bool is_fullscreen = false);
     static int hit_test_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y, bool is_fullscreen = false);
-    void render_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y, bool is_fullscreen = false);
+    void render_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y, bool is_fullscreen = false, const std::string& hw_label = "");
     static GalleryGeometry get_gallery_geometry(int window_width, int window_height, size_t item_count, float scroll_y, bool is_fullscreen = false);
     void render_folder_gallery(int window_width, int window_height, double mouse_x, double mouse_y,
                                const std::string& folder_path, const std::vector<FolderMediaItem>& items,
@@ -321,6 +326,8 @@ private:
     void draw_ui_rect(float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
     void draw_ui_rounded_rect(float x, float y, float w, float h, float radius, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
     void draw_ui_circle(float cx, float cy, float radius, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
+    void draw_ui_ring(float cx, float cy, float radius, float thickness, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
+    void draw_ui_radial_glow(float cx, float cy, float radius, float falloff, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
     void draw_ui_icon(GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
     void draw_ui_rounded_icon(GLuint tex, float x, float y, float w, float h, float radius, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);
     void draw_ui_string(const std::string& text, float x, float y, float char_w, float char_h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h);

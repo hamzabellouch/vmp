@@ -2055,7 +2055,13 @@ int main(int argc, char** argv) {
                     } else {
                         int hit = ShaderRenderer::hit_test_welcome_screen(width, height, mx, my, is_fullscreen);
                         if (hit == 1) {
-                            // Capsule 1: Select Folder
+                            // Open File button or center play emblem
+                            std::string file = open_file_dialog_fn();
+                            if (!file.empty()) {
+                                submit_network_url_fn(file);
+                            }
+                        } else if (hit == 2) {
+                            // Select Folder
                             std::string dir = open_folder_dialog_fn();
                             if (!dir.empty()) {
                                 if (scan_folder_fn(dir)) {
@@ -2065,8 +2071,8 @@ int main(int argc, char** argv) {
                                     app_state = AppState::FOLDER_GALLERY;
                                 }
                             }
-                        } else if (hit == 2) {
-                            // Capsule 2: Show Videos
+                        } else if (hit == 3) {
+                            // Show Videos
                             if (!folder_media_items.empty() && current_folder_path == "ALL_VIDEOS") {
                                 gallery_scroll_y = 0.0f;
                                 gallery_target_scroll_y = 0.0f;

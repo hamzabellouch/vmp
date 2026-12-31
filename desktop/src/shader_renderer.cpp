@@ -254,14 +254,32 @@ out vec4 FragColor;
 uniform sampler2D uTex;
 uniform bool uUseTex;
 uniform bool uIsCircle;
+uniform bool uIsRing;
+uniform bool uIsRadialGlow;
 uniform bool uIsRoundedRect;
 uniform vec2 uRectSize;
 uniform float uRadius;
+uniform float uRingThickness;
+uniform float uGlowFalloff;
 uniform vec4 uColor;
 uniform float uAlpha;
 
 void main() {
-    if (uIsCircle) {
+    if (uIsRadialGlow) {
+        float dist = distance(TexCoord, vec2(0.5, 0.5)) * 2.0;
+        if (dist >= 1.0) discard;
+        float glow = pow(max(1.0 - dist, 0.0), max(uGlowFalloff, 0.5));
+        FragColor = vec4(uColor.rgb, uColor.a * uAlpha * glow);
+    } else if (uIsRing) {
+        float dist_px = distance(TexCoord, vec2(0.5, 0.5)) * uRectSize.x;
+        float half_r = uRectSize.x * 0.5;
+        float target_r = half_r - uRingThickness * 0.5 - 1.0;
+        float d = abs(dist_px - target_r) - uRingThickness * 0.5;
+        float delta = max(fwidth(d), 0.75);
+        float alpha = 1.0 - smoothstep(-delta, delta, d);
+        if (alpha <= 0.0) discard;
+        FragColor = vec4(uColor.rgb, uColor.a * uAlpha * alpha);
+    } else if (uIsCircle) {
         vec2 center = vec2(0.5, 0.5);
         float dist = distance(TexCoord, center);
         if (dist > 0.5) discard;
@@ -846,7 +864,81 @@ void ShaderRenderer::draw_ui_circle(float cx, float cy, float radius, float r, f
     glDisable(GL_BLEND);
 }
 
-void ShaderRenderer::draw_ui_icon(GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
+void ShaderRenderer::draw_ui_ring(float cx, float cy, float radius, float thickness, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
+    if (ui_alpha <= 0.001f || !ui_shader_program || radius <= 0.0f) return;
+    float outer = radius + thickness * 0.5f + 2.0f;
+    float x = cx - outer;
+    float y = cy - outer;
+    float sz = outer * 2.0f;
+    float vertices[] = {
+        x,      y,      0.0f, 0.0f,
+        x,      y + sz, 0.0f, 1.0f,
+        x + sz, y + sz, 1.0f, 1.0f,
+
+        x,      y,      0.0f, 0.0f,
+        x + sz, y + sz, 1.0f, 1.0f,
+        x + sz, y,      1.0f, 0.0f
+    };
+
+    glUseProgram(ui_shader_program);
+    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 1);
+    glUniform2f(glGetUniformLocation(ui_shader_program, "uRectSize"), sz, sz);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uRingThickness"), thickness);
+    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+
+    glBindVertexArray(ui_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisable(GL_BLEND);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 0);
+}
+
+void ShaderRenderer::draw_ui_radial_glow(float cx, float cy, float radius, float falloff, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
+    if (ui_alpha <= 0.001f || !ui_shader_program || radius <= 0.0f) return;
+    float x = cx - radius;
+    float y = cy - radius;
+    float sz = radius * 2.0f;
+    float vertices[] = {
+        x,      y,      0.0f, 0.0f,
+        x,      y + sz, 0.0f, 1.0f,
+        x + sz, y + sz, 1.0f, 1.0f,
+
+        x,      y,      0.0f, 0.0f,
+        x + sz, y + sz, 1.0f, 1.0f,
+        x + sz, y,      1.0f, 0.0f
+    };
+
+    glUseProgram(ui_shader_program);
+    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 0);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 1);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uGlowFalloff"), falloff);
+    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
+    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+
+    glBindVertexArray(ui_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDisable(GL_BLEND);
+    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 0);
+}GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
     if (ui_alpha <= 0.001f || !ui_shader_program || !tex || w <= 0.0f || h <= 0.0f) return;
     float vertices[] = {
         x,     y,     0.0f, 0.0f,
@@ -1561,118 +1653,254 @@ WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool 
     WelcomeGeometry geom;
     if (win_w <= 0 || win_h <= 0) return geom;
 
-    geom.scale = std::clamp(std::min(static_cast<float>(win_w) / 1280.0f, static_cast<float>(win_h) / 720.0f), 0.85f, 1.8f);
+    geom.scale = std::clamp(std::min(static_cast<float>(win_w) / 1280.0f, static_cast<float>(win_h) / 720.0f), 0.78f, 1.75f);
     geom.header_y = is_fullscreen ? 0.0f : kMenuBarHeight;
-    geom.header_h = 44.0f;
+    geom.header_h = 0.0f; // Redundant VMP header strip removed for clean viewport
 
-    geom.center_x = win_w / 2.0f;
-    float usable_h = win_h - (geom.header_y + geom.header_h);
-    geom.center_y = (geom.header_y + geom.header_h) + usable_h * 0.40f;
+    geom.center_x = win_w * 0.5f;
+    float usable_h = static_cast<float>(win_h) - geom.header_y;
+    geom.center_y = geom.header_y + usable_h * 0.365f;
 
-    geom.circle_r = 50.0f * geom.scale;
+    geom.outer_ring_r = 68.0f * geom.scale;
+    geom.inner_ring_r = 53.0f * geom.scale;
 
-    float gap_y = 38.0f * geom.scale;
-    geom.cap1_h = 42.0f * geom.scale;
-    geom.cap2_h = geom.cap1_h;
-    geom.cap1_w = 175.0f * geom.scale;
-    geom.cap2_w = 175.0f * geom.scale;
-    float cap_gap = 20.0f * geom.scale;
+    // Floating 3-action capsule dock (Open File | Select Folder | Show Videos)
+    float pad = 7.0f * geom.scale;
+    geom.btn_h = 40.0f * geom.scale;
+    geom.dock_h = geom.btn_h + pad * 2.0f;
 
-    float cap_y = geom.center_y + geom.circle_r + gap_y;
-    geom.cap1_y = cap_y;
-    geom.cap2_y = cap_y;
+    geom.btn_open_w = 136.0f * geom.scale;
+    geom.btn_folder_w = 152.0f * geom.scale;
+    geom.btn_videos_w = 148.0f * geom.scale;
+    float seg_gap = 16.0f * geom.scale;
 
-    geom.cap1_x = geom.center_x - geom.cap1_w - (cap_gap * 0.5f);
-    geom.cap2_x = geom.center_x + (cap_gap * 0.5f);
+    geom.dock_w = pad * 2.0f + geom.btn_open_w + seg_gap + geom.btn_folder_w + seg_gap + geom.btn_videos_w;
+    geom.dock_x = geom.center_x - geom.dock_w * 0.5f;
+    geom.dock_y = geom.center_y + geom.outer_ring_r + 124.0f * geom.scale;
+
+    geom.btn_y = geom.dock_y + pad;
+    geom.btn_open_x = geom.dock_x + pad;
+    geom.btn_folder_x = geom.btn_open_x + geom.btn_open_w + seg_gap;
+    geom.btn_videos_x = geom.btn_folder_x + geom.btn_folder_w + seg_gap;
 
     return geom;
 }
 
 int ShaderRenderer::hit_test_welcome_screen(int win_w, int win_h, double mx, double my, bool is_fullscreen) {
     auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
-    // 1: Select Folder capsule
-    if (mx >= geom.cap1_x && mx <= geom.cap1_x + geom.cap1_w &&
-        my >= geom.cap1_y && my <= geom.cap1_y + geom.cap1_h) {
+    // 1: Open File (dock button or center play emblem)
+    if (mx >= geom.btn_open_x && mx <= geom.btn_open_x + geom.btn_open_w &&
+        my >= geom.btn_y && my <= geom.btn_y + geom.btn_h) {
         return 1;
     }
-    // 2: Show Videos capsule
-    if (mx >= geom.cap2_x && mx <= geom.cap2_x + geom.cap2_w &&
-        my >= geom.cap2_y && my <= geom.cap2_y + geom.cap2_h) {
+    float dx = static_cast<float>(mx) - geom.center_x;
+    float dy = static_cast<float>(my) - geom.center_y;
+    if (dx * dx + dy * dy <= geom.outer_ring_r * geom.outer_ring_r) {
+        return 1;
+    }
+    // 2: Select Folder
+    if (mx >= geom.btn_folder_x && mx <= geom.btn_folder_x + geom.btn_folder_w &&
+        my >= geom.btn_y && my <= geom.btn_y + geom.btn_h) {
         return 2;
+    }
+    // 3: Show Videos
+    if (mx >= geom.btn_videos_x && mx <= geom.btn_videos_x + geom.btn_videos_w &&
+        my >= geom.btn_y && my <= geom.btn_y + geom.btn_h) {
+        return 3;
     }
     return 0;
 }
 
-void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen) {
+void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen, const std::string& hw_label) {
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
-    glClearColor(0.035f, 0.045f, 0.075f, 1.0f);
+    // Deep midnight obsidian canvas (#060A11)
+    glClearColor(0.024f, 0.039f, 0.067f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
+    float s = geom.scale;
 
-    // Top Header Bar: Clean VMP title only (NO counter badge, NO select folder button)
-    draw_ui_rect(0, geom.header_y, win_w, geom.header_h, 0.05f, 0.07f, 0.12f, 0.98f, 1.0f, win_w, win_h);
-    draw_ui_rect(0, geom.header_y + geom.header_h - 1.0f, win_w, 1.0f, 0.14f, 0.18f, 0.26f, 0.70f, 1.0f, win_w, win_h);
-
-    // VMP Title in top header
-    draw_ui_text("VMP", 24.0f, geom.header_y + 14.0f, 16.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-
-    // Interactive Hover Hit Testing (only for the two capsules)
     int hover_hit = hit_test_welcome_screen(win_w, win_h, mouse_x, mouse_y, is_fullscreen);
-    bool cap1_hover = (hover_hit == 1);
-    bool cap2_hover = (hover_hit == 2);
+    bool open_hover = (hover_hit == 1);
+    bool folder_hover = (hover_hit == 2);
+    bool videos_hover = (hover_hit == 3);
 
-    // Center Play Button Circle (purely decorative/static, no hover color change or click action)
-    // 1. Outer subtle border
-    draw_ui_circle(geom.center_x, geom.center_y, geom.circle_r + 2.0f, 0.16f, 0.22f, 0.32f, 0.75f, 1.0f, win_w, win_h);
+    // 1. Cinematic ambient radial spotlight behind center hero
+    float big_glow_r = std::min(static_cast<float>(win_w), static_cast<float>(win_h)) * 0.68f;
+    draw_ui_radial_glow(geom.center_x, geom.center_y + 24.0f * s, big_glow_r, 2.2f,
+                        0.055f, 0.165f, 0.255f, 0.58f, 1.0f, win_w, win_h);
+    draw_ui_radial_glow(geom.center_x, geom.center_y, 145.0f * s, 2.6f,
+                        0.04f, 0.55f, 0.85f, open_hover ? 0.28f : 0.17f, 1.0f, win_w, win_h);
 
-    // 2. Play circle surface fill
-    draw_ui_circle(geom.center_x, geom.center_y, geom.circle_r, 0.06f, 0.09f, 0.14f, 0.98f, 1.0f, win_w, win_h);
+    // 2. Concentric cinema-scope play emblem
+    draw_ui_ring(geom.center_x, geom.center_y, geom.outer_ring_r, 1.5f * s,
+                 open_hover ? 0.10f : 0.22f, open_hover ? 0.72f : 0.36f, open_hover ? 0.98f : 0.50f,
+                 open_hover ? 0.90f : 0.65f, 1.0f, win_w, win_h);
+    draw_ui_ring(geom.center_x, geom.center_y, geom.inner_ring_r, 1.2f * s,
+                 0.16f, 0.34f, 0.50f, open_hover ? 0.75f : 0.50f, 1.0f, win_w, win_h);
 
-    // 3. Center Play Icon
-    float play_icon_sz = 46.0f * geom.scale;
-    float icon_x = std::round(geom.center_x + (2.0f * geom.scale) - (72.0f / 128.0f) * play_icon_sz);
+    // 4 cardinal cinema-scope tick marks
+    float tick_len = 10.0f * s;
+    float tick_th = 1.6f * s;
+    float tr = open_hover ? 0.12f : 0.28f;
+    float tg = open_hover ? 0.75f : 0.46f;
+    float tb = open_hover ? 1.00f : 0.62f;
+    float ta = open_hover ? 0.95f : 0.65f;
+    // Top / Bottom
+    draw_ui_rect(geom.center_x - tick_th * 0.5f, geom.center_y - geom.outer_ring_r - 1.0f, tick_th, tick_len, tr, tg, tb, ta, 1.0f, win_w, win_h);
+    draw_ui_rect(geom.center_x - tick_th * 0.5f, geom.center_y + geom.outer_ring_r - tick_len + 1.0f, tick_th, tick_len, tr, tg, tb, ta, 1.0f, win_w, win_h);
+    // Left / Right
+    draw_ui_rect(geom.center_x - geom.outer_ring_r - 1.0f, geom.center_y - tick_th * 0.5f, tick_len, tick_th, tr, tg, tb, ta, 1.0f, win_w, win_h);
+    draw_ui_rect(geom.center_x + geom.outer_ring_r - tick_len + 1.0f, geom.center_y - tick_th * 0.5f, tick_len, tick_th, tr, tg, tb, ta, 1.0f, win_w, win_h);
+
+    // Play glyph at center
+    float play_icon_sz = (open_hover ? 48.0f : 44.0f) * s;
+    float icon_x = std::round(geom.center_x + (2.0f * s) - (72.0f / 128.0f) * play_icon_sz);
     float icon_y = std::round(geom.center_y - play_icon_sz * 0.5f);
-    draw_ui_icon(tex_icon_play, icon_x, icon_y, play_icon_sz, play_icon_sz, 0.0f, 0.78f, 1.0f, 0.90f, 1.0f, win_w, win_h);
+    draw_ui_icon(tex_icon_play, icon_x, icon_y, play_icon_sz, play_icon_sz,
+                 0.09f, 0.78f, 1.0f, open_hover ? 1.0f : 0.92f, 1.0f, win_w, win_h);
 
-    // --- Capsule 1: "Select Folder" ---
-    float cap_radius = geom.cap1_h * 0.5f;
-    // Outer border
-    draw_ui_rounded_rect(geom.cap1_x - 1.0f, geom.cap1_y - 1.0f, geom.cap1_w + 2.0f, geom.cap1_h + 2.0f,
-                         cap_radius + 1.0f, 0.0f, 0.75f, 1.0f, cap1_hover ? 0.90f : 0.25f, 1.0f, win_w, win_h);
-    // Fill
-    draw_ui_rounded_rect(geom.cap1_x, geom.cap1_y, geom.cap1_w, geom.cap1_h,
-                         cap_radius, cap1_hover ? 0.09f : 0.06f, cap1_hover ? 0.16f : 0.09f, cap1_hover ? 0.26f : 0.14f, 0.95f, 1.0f, win_w, win_h);
-    // Text
-    std::string cap1_txt = "Select Folder";
-    float font_sz = 13.5f * geom.scale;
-    float txt1_w = get_text_width(cap1_txt, font_sz);
-    float txt1_x = geom.cap1_x + (geom.cap1_w - txt1_w) * 0.5f;
-    float txt1_y = geom.cap1_y + (geom.cap1_h - font_sz) * 0.5f;
-    if (cap1_hover) {
-        draw_ui_text(cap1_txt, txt1_x, txt1_y, font_sz, 0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-    } else {
-        draw_ui_text(cap1_txt, txt1_x, txt1_y, font_sz, 0.92f, 0.94f, 0.98f, 0.95f, 1.0f, win_w, win_h);
+    // 3. Hero Title ("VMP" with refined letter spacing) & Subtitle
+    float title_sz = 38.0f * s;
+    float tracking = 6.0f * s;
+    std::string letters[3] = { "V", "M", "P" };
+    float total_title_w = 0.0f;
+    float letter_ws[3] = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < 3; ++i) {
+        letter_ws[i] = get_text_width(letters[i], title_sz);
+        total_title_w += letter_ws[i];
+    }
+    total_title_w += tracking * 2.0f;
+    float tx = geom.center_x - total_title_w * 0.5f;
+    float ty = geom.center_y + geom.outer_ring_r + 30.0f * s;
+    for (int i = 0; i < 3; ++i) {
+        draw_ui_text(letters[i], tx, ty, title_sz, 0.97f, 0.98f, 0.99f, 1.0f, 1.0f, win_w, win_h);
+        tx += letter_ws[i] + tracking;
     }
 
-    // --- Capsule 2: "Show Videos" ---
-    // Outer border
-    draw_ui_rounded_rect(geom.cap2_x - 1.0f, geom.cap2_y - 1.0f, geom.cap2_w + 2.0f, geom.cap2_h + 2.0f,
-                         cap_radius + 1.0f, 0.0f, 0.75f, 1.0f, cap2_hover ? 0.90f : 0.25f, 1.0f, win_w, win_h);
-    // Fill
-    draw_ui_rounded_rect(geom.cap2_x, geom.cap2_y, geom.cap2_w, geom.cap2_h,
-                         cap_radius, cap2_hover ? 0.09f : 0.06f, cap2_hover ? 0.16f : 0.09f, cap2_hover ? 0.26f : 0.14f, 0.95f, 1.0f, win_w, win_h);
-    // Text
-    std::string cap2_txt = "Show Videos";
-    float txt2_w = get_text_width(cap2_txt, font_sz);
-    float txt2_x = geom.cap2_x + (geom.cap2_w - txt2_w) * 0.5f;
-    float txt2_y = geom.cap2_y + (geom.cap2_h - font_sz) * 0.5f;
-    if (cap2_hover) {
-        draw_ui_text(cap2_txt, txt2_x, txt2_y, font_sz, 0.0f, 0.90f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-    } else {
-        draw_ui_text(cap2_txt, txt2_x, txt2_y, font_sz, 0.92f, 0.94f, 0.98f, 0.95f, 1.0f, win_w, win_h);
+    std::string subtitle = "Drag & drop a video file anywhere to start";
+    float sub_sz = 14.5f * s;
+    float sub_w = get_text_width(subtitle, sub_sz);
+    draw_ui_text(subtitle, geom.center_x - sub_w * 0.5f, ty + title_sz + 18.0f * s,
+                 sub_sz, 0.55f, 0.62f, 0.72f, 0.92f, 1.0f, win_w, win_h);
+
+    // 4. Floating 3-Action Capsule Dock
+    float dock_r = geom.dock_h * 0.5f;
+    draw_ui_rounded_rect(geom.dock_x - 1.0f, geom.dock_y - 1.0f, geom.dock_w + 2.0f, geom.dock_h + 2.0f,
+                         dock_r + 1.0f, 0.14f, 0.22f, 0.32f, 0.85f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(geom.dock_x, geom.dock_y, geom.dock_w, geom.dock_h,
+                         dock_r, 0.055f, 0.086f, 0.141f, 0.94f, 1.0f, win_w, win_h);
+
+    float btn_r = geom.btn_h * 0.5f;
+    float btn_font = 13.5f * s;
+
+    // Divider 1 & Divider 2
+    float div_h = 22.0f * s;
+    float div_y = geom.dock_y + (geom.dock_h - div_h) * 0.5f;
+    float div1_x = geom.btn_open_x + geom.btn_open_w + (geom.btn_folder_x - (geom.btn_open_x + geom.btn_open_w)) * 0.5f;
+    float div2_x = geom.btn_folder_x + geom.btn_folder_w + (geom.btn_videos_x - (geom.btn_folder_x + geom.btn_folder_w)) * 0.5f;
+    draw_ui_rect(div1_x, div_y, 1.0f, div_h, 0.16f, 0.25f, 0.36f, 0.85f, 1.0f, win_w, win_h);
+    draw_ui_rect(div2_x, div_y, 1.0f, div_h, 0.16f, 0.25f, 0.36f, 0.85f, 1.0f, win_w, win_h);
+
+    // Helper: tiny crisp minimalist line icons drawn with rounded rects
+    auto draw_open_file_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        draw_ui_rounded_rect(ix, iy, isz * 0.82f, isz, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(ix + 1.5f * s, iy + 1.5f * s, isz * 0.82f - 3.0f * s, isz - 3.0f * s, 1.0f * s,
+                             open_hover ? 0.09f : 0.065f, open_hover ? 0.24f : 0.165f, open_hover ? 0.37f : 0.265f, 1.0f, 1.0f, win_w, win_h);
+        draw_ui_icon(tex_icon_play, ix + isz * 0.16f, iy + isz * 0.24f, isz * 0.52f, isz * 0.52f, cr, cg, cb, ca, 1.0f, win_w, win_h);
+    };
+    auto draw_folder_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        draw_ui_rounded_rect(ix, iy + isz * 0.10f, isz * 0.44f, isz * 0.28f, 1.5f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(ix, iy + isz * 0.24f, isz, isz * 0.68f, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(ix + 1.5f * s, iy + isz * 0.24f + 1.5f * s, isz - 3.0f * s, isz * 0.68f - 3.0f * s, 1.0f * s,
+                             folder_hover ? 0.08f : 0.055f, folder_hover ? 0.14f : 0.086f, folder_hover ? 0.22f : 0.141f, 1.0f, 1.0f, win_w, win_h);
+    };
+    auto draw_videos_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        draw_ui_rounded_rect(ix, iy + isz * 0.12f, isz, isz * 0.76f, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
+        draw_ui_rounded_rect(ix + 1.5f * s, iy + isz * 0.12f + 1.5f * s, isz - 3.0f * s, isz * 0.76f - 3.0f * s, 1.0f * s,
+                             videos_hover ? 0.08f : 0.055f, videos_hover ? 0.14f : 0.086f, videos_hover ? 0.22f : 0.141f, 1.0f, 1.0f, win_w, win_h);
+        draw_ui_rect(ix + isz * 0.28f, iy + isz * 0.14f, 1.2f * s, isz * 0.72f, cr, cg, cb, ca * 0.7f, 1.0f, win_w, win_h);
+        draw_ui_rect(ix + isz * 0.72f, iy + isz * 0.14f, 1.2f * s, isz * 0.72f, cr, cg, cb, ca * 0.7f, 1.0f, win_w, win_h);
+        draw_ui_rect(ix + 1.5f * s, iy + isz * 0.50f, isz - 3.0f * s, 1.1f * s, cr, cg, cb, ca * 0.55f, 1.0f, win_w, win_h);
+    };
+
+    // Button 1: Open File (primary cyan-tinted pill inside dock)
+    draw_ui_rounded_rect(geom.btn_open_x - 1.0f, geom.btn_y - 1.0f, geom.btn_open_w + 2.0f, geom.btn_h + 2.0f,
+                         btn_r + 1.0f, 0.05f, open_hover ? 0.76f : 0.45f, open_hover ? 1.0f : 0.70f, open_hover ? 0.90f : 0.55f, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(geom.btn_open_x, geom.btn_y, geom.btn_open_w, geom.btn_h,
+                         btn_r, open_hover ? 0.09f : 0.065f, open_hover ? 0.24f : 0.165f, open_hover ? 0.37f : 0.265f, 0.98f, 1.0f, win_w, win_h);
+    {
+        std::string lbl = "Open File";
+        float isz = 15.0f * s;
+        float igap = 8.0f * s;
+        float tw = get_text_width(lbl, btn_font);
+        float start_x = geom.btn_open_x + (geom.btn_open_w - (isz * 0.85f + igap + tw)) * 0.5f;
+        draw_open_file_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, 0.12f, 0.78f, 1.0f, 1.0f);
+        draw_ui_text(lbl, start_x + isz * 0.85f + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
+                     btn_font, 0.16f, 0.82f, 1.0f, 1.0f, 1.0f, win_w, win_h);
     }
+
+    // Button 2: Select Folder
+    if (folder_hover) {
+        draw_ui_rounded_rect(geom.btn_folder_x, geom.btn_y, geom.btn_folder_w, geom.btn_h,
+                             btn_r, 0.085f, 0.145f, 0.23f, 0.92f, 1.0f, win_w, win_h);
+    }
+    {
+        std::string lbl = "Select Folder";
+        float isz = 15.0f * s;
+        float igap = 8.0f * s;
+        float tw = get_text_width(lbl, btn_font);
+        float start_x = geom.btn_folder_x + (geom.btn_folder_w - (isz + igap + tw)) * 0.5f;
+        float cr = folder_hover ? 0.16f : 0.72f;
+        float cg = folder_hover ? 0.80f : 0.78f;
+        float cb = folder_hover ? 1.00f : 0.88f;
+        draw_folder_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, cr, cg, cb, 0.95f);
+        draw_ui_text(lbl, start_x + isz + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
+                     btn_font, folder_hover ? 0.95f : 0.82f, folder_hover ? 0.98f : 0.86f, folder_hover ? 1.0f : 0.92f, 0.96f, 1.0f, win_w, win_h);
+    }
+
+    // Button 3: Show Videos
+    if (videos_hover) {
+        draw_ui_rounded_rect(geom.btn_videos_x, geom.btn_y, geom.btn_videos_w, geom.btn_h,
+                             btn_r, 0.085f, 0.145f, 0.23f, 0.92f, 1.0f, win_w, win_h);
+    }
+    {
+        std::string lbl = "Show Videos";
+        float isz = 15.0f * s;
+        float igap = 8.0f * s;
+        float tw = get_text_width(lbl, btn_font);
+        float start_x = geom.btn_videos_x + (geom.btn_videos_w - (isz + igap + tw)) * 0.5f;
+        float cr = videos_hover ? 0.16f : 0.72f;
+        float cg = videos_hover ? 0.80f : 0.78f;
+        float cb = videos_hover ? 1.00f : 0.88f;
+        draw_videos_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, cr, cg, cb, 0.95f);
+        draw_ui_text(lbl, start_x + isz + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
+                     btn_font, videos_hover ? 0.95f : 0.82f, videos_hover ? 0.98f : 0.86f, videos_hover ? 1.0f : 0.92f, 0.96f, 1.0f, win_w, win_h);
+    }
+
+    // 5. Whisper-quiet bottom status line
+    float status_sz = 12.0f * s;
+    float status_y = static_cast<float>(win_h) - 24.0f * s;
+    float pad_x = 20.0f * s;
+
+    std::string left_status = hw_label;
+    if (left_status.empty()) {
+#ifdef _WIN32
+        left_status = "HW Ready • Direct3D11";
+#elif defined(__APPLE__)
+        left_status = "HW Ready • VideoToolbox";
+#else
+        left_status = "HW Ready • VA-API";
+#endif
+    }
+    draw_ui_circle(pad_x + 3.5f * s, status_y + status_sz * 0.5f, 3.5f * s, 0.13f, 0.77f, 0.37f, 0.95f, 1.0f, win_w, win_h);
+    draw_ui_text(left_status, pad_x + 14.0f * s, status_y, status_sz, 0.50f, 0.58f, 0.69f, 0.88f, 1.0f, win_w, win_h);
+
+    std::string right_hints = "Space Play  •  F Fullscreen  •  Shift+H HW/CPU";
+    float right_w = get_text_width(right_hints, status_sz);
+    draw_ui_text(right_hints, static_cast<float>(win_w) - pad_x - right_w, status_y, status_sz,
+                 0.48f, 0.55f, 0.66f, 0.85f, 1.0f, win_w, win_h);
 }
 
 GLuint ShaderRenderer::create_rgb_texture(const uint8_t* rgb_data, int width, int height) {
