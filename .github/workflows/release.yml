@@ -65,7 +65,6 @@ jobs:
         with:
           path: ${{ runner.temp }}\vcpkg-cache
           key: vcpkg-x64-static-${{ hashFiles('vcpkg.json') }}
-          save-always: true
 
       - name: Build Static Windows Binaries (MSVC + vcpkg)
         shell: pwsh

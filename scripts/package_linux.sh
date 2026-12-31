@@ -69,6 +69,7 @@ mkdir -p "$DEB_ROOT/DEBIAN" \
          "$DEB_ROOT/usr/bin" \
          "$DEB_ROOT/usr/share/vmp" \
          "$DEB_ROOT/usr/share/applications" \
+         "$DEB_ROOT/usr/share/metainfo" \
          "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
          "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps" \
          "$DEB_ROOT/usr/share/doc/vmp"
@@ -87,6 +88,11 @@ fi
 if [ -f "$ROOT_DIR/desktop/vmp.desktop" ]; then
     sed 's|Exec=VMP|Exec=/usr/bin/VMP|g' "$ROOT_DIR/desktop/vmp.desktop" > "$DEB_ROOT/usr/share/applications/vmp.desktop"
     chmod 0644 "$DEB_ROOT/usr/share/applications/vmp.desktop"
+fi
+
+if [ -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" ]; then
+    cp -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" "$DEB_ROOT/usr/share/metainfo/com.hamzabellouch.vmp.metainfo.xml"
+    chmod 0644 "$DEB_ROOT/usr/share/metainfo/com.hamzabellouch.vmp.metainfo.xml"
 fi
 
 if [ -f "$ROOT_DIR/desktop/assets/icons/vmp_app_icon.svg" ]; then
@@ -181,6 +187,7 @@ APPDIR="$ROOT_DIR/dist/AppDir"
 APPSTAGE="$ROOT_DIR/dist/.appimage-stage"
 rm -rf "$APPDIR" "$APPSTAGE"
 mkdir -p "$APPDIR/usr/bin/scripts" \
+         "$APPDIR/usr/share/metainfo" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
          "$APPSTAGE"
 
@@ -194,6 +201,10 @@ fi
 
 if [ -f "$ROOT_DIR/desktop/assets/icons/vmp_app_icon.svg" ]; then
     cp -f "$ROOT_DIR/desktop/assets/icons/vmp_app_icon.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/vmp.svg"
+fi
+
+if [ -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" ]; then
+    cp -f "$ROOT_DIR/desktop/com.hamzabellouch.vmp.metainfo.xml" "$APPDIR/usr/share/metainfo/com.hamzabellouch.vmp.metainfo.xml"
 fi
 
 # Rename icon to match Icon=vmp in vmp.desktop for linuxdeploy
@@ -211,7 +222,7 @@ echo "=== Building AppImage via linuxdeploy ==="
 export ARCH=x86_64
 export APPIMAGE_EXTRACT_AND_RUN=1
 export NO_STRIP=1
-export OUTPUT="$APPIMAGE_OUT"
+export LDAI_OUTPUT="$APPIMAGE_OUT"
 
 "$LINUXDEPLOY" \
     --appdir "$APPDIR" \

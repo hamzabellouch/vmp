@@ -20,6 +20,10 @@ extern "C" {
 #include "telemetry.h"
 #include "resume_manager.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 // ANSI Color Codes for terminal formatting
 namespace Color {
     const std::string RESET   = "\033[0m";
@@ -92,7 +96,7 @@ static void print_help(const char* prog_name) {
               << "\n      Options:\n"
               << "        --frames <N>           Limit benchmark to N frames (default: all or 1000)\n"
               << "        --duration <sec>       Limit benchmark to duration in seconds\n"
-              << "        --hw-accel <mode>      Decoder mode: auto, vaapi, cuda, cpu (default: auto)\n"
+              << "        --hw-accel <mode>      Decoder mode: auto, vaapi, d3d11va, dxva2, videotoolbox, cuda, qsv, vulkan, cpu\n"
               << "        --cpu, --no-hw         Force multi-threaded AVX2 CPU engine\n"
               << "        --export-stats <file>  Export telemetry data and latency to JSON report\n\n"
               << "  " << Color::GREEN << "vmp-cli hw-accel" << Color::RESET 
@@ -376,7 +380,10 @@ static int cmd_benchmark(const std::string& filepath, int max_frames, double max
     for (char& c : mode_lower) c = std::tolower(c);
 
     bool force_cpu = (mode_lower == "cpu" || mode_lower == "none" || mode_lower == "off" || mode_lower == "0");
-    bool force_hw = (mode_lower == "vaapi" || mode_lower == "cuda" || mode_lower == "hw" || mode_lower == "force");
+    bool force_hw = (mode_lower == "vaapi" || mode_lower == "cuda" || mode_lower == "d3d11va" ||
+                     mode_lower == "dxva2" || mode_lower == "qsv" || mode_lower == "vulkan" ||
+                     mode_lower == "videotoolbox" || mode_lower == "drm" || mode_lower == "vdpau" ||
+                     mode_lower == "hw" || mode_lower == "force");
 
     bool is_4k_vp9_av1 = (st->codecpar->width >= 3840 || st->codecpar->height >= 2160) &&
                          (decoder->id == AV_CODEC_ID_VP9 || decoder->id == AV_CODEC_ID_AV1);
@@ -510,7 +517,23 @@ static int cmd_benchmark(const std::string& filepath, int max_frames, double max
     return 0;
 }
 
+static void init_terminal_console() {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+    for (DWORD std_id : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
+        HANDLE h = GetStdHandle(std_id);
+        if (h && h != INVALID_HANDLE_VALUE) {
+            DWORD mode = 0;
+            if (GetConsoleMode(h, &mode)) {
+                SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            }
+        }
+    }
+#endif
+}
+
 int main(int argc, char* argv[]) {
+    init_terminal_console();
     if (argc < 2) {
         cmd_hw_accel();
         std::cout << Color::BOLD << "USAGE REFERENCE:\n" << Color::RESET

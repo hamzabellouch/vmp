@@ -1391,9 +1391,11 @@ void Updater::OpenReleasesPage() {
 
 void Updater::OpenReleasesPage() {
 #ifdef __APPLE__
-    std::system("open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
+    int rc = std::system("open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
+    (void)rc;
 #else
-    std::system("xdg-open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
+    int rc = std::system("xdg-open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
+    (void)rc;
 #endif
 }
 

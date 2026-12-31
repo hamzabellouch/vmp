@@ -79,7 +79,7 @@ std::vector<std::string> HardwareDecoder::get_supported_hw_devices() {
 }
 
 bool HardwareDecoder::init_hardware_context(AVCodecContext* codec_ctx, enum AVHWDeviceType type) {
-#ifndef _WIN32
+#if defined(__linux__)
     if (!std::getenv("LIBVA_DRIVER_NAME")) {
         setenv("LIBVA_DRIVER_NAME", "i965", 0);
     }

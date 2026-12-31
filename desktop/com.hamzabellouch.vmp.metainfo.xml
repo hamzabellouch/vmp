@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.hamzabellouch.vmp</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>VMP</name>
+  <summary>Ultra-native high-performance cross-platform video player</summary>
+  <description>
+    <p>
+      VMP (Video Max Player) is an ultra-native C++23 video playback and
+      benchmarking suite engineered for 4K/8K/16K video playback, hardware
+      acceleration (VA-API/NVDEC/Direct3D11/VideoToolbox), OpenGL HDR tone
+      mapping, and microsecond-accurate audio synchronization.
+    </p>
+  </description>
+  <launchable type="desktop-id">vmp.desktop</launchable>
+  <url type="homepage">https://github.com/hamzabellouch/vmp</url>
+  <url type="bugtracker">https://github.com/hamzabellouch/vmp/issues</url>
+  <content_rating type="oars-1.1" />
+  <provides>
+    <binary>VMP</binary>
+  </provides>
+  <releases>
+    <release version="0.0.5-beta" date="2026-12-31" />
+  </releases>
+</component>
