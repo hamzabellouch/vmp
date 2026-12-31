@@ -17,10 +17,13 @@ public:
 #ifdef _WIN32
     // Check for updates asynchronously and display the Midnight Navy dark update dialog
     static void CheckForUpdates(HWND hWndParent);
-
-    // Remove leftover VMP.old.exe from a previous in-place portable update
-    static void CleanupOldExecutable();
+#else
+    // Check for updates asynchronously using curl and native OS dialogs (Linux/macOS)
+    static void CheckForUpdates();
 #endif
+
+    // Remove leftover old executable/bundle from a previous in-place portable update
+    static void CleanupOldExecutable();
 
     // Open the GitHub Releases page in the user's default browser
     static void OpenReleasesPage();

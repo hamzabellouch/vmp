@@ -19,9 +19,16 @@ extern "C" {
 #include "hw_decoder.h"
 #include "telemetry.h"
 #include "resume_manager.h"
+#include "update_utils.h"
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wininet.h>
+#else
+#include <climits>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 // ANSI Color Codes for terminal formatting
@@ -106,12 +113,15 @@ static void print_help(const char* prog_name) {
               << "      Options:\n"
               << "        --list                 List all remembered playback resume positions\n"
               << "        --clear [video_file]   Clear saved position for a video (or all if omitted)\n\n"
+              << "  " << Color::GREEN << "vmp-cli update [--check]" << Color::RESET
+              << "\n      Check for newer VMP CLI releases on GitHub and update in-place.\n\n"
               << Color::BOLD << "EXAMPLES:\n" << Color::RESET
               << "  vmp-cli\n"
               << "  vmp-cli info movie.mkv\n"
               << "  vmp-cli benchmark 4k_sample.mp4 --export-stats report.json\n"
               << "  vmp-cli hw-accel\n"
-              << "  vmp-cli resume --list\n\n";
+              << "  vmp-cli resume --list\n"
+              << "  vmp-cli update --check\n\n";
 }
 
 // 1. Command: info
@@ -517,6 +527,267 @@ static int cmd_benchmark(const std::string& filepath, int max_frames, double max
     return 0;
 }
 
+static void cleanup_old_cli_exe() {
+#ifdef _WIN32
+    wchar_t exe_path[MAX_PATH] = { 0 };
+    if (!GetModuleFileNameW(NULL, exe_path, MAX_PATH)) return;
+    std::filesystem::path old_path = std::filesystem::path(exe_path).parent_path() / L"vmp-cli.old.exe";
+    std::error_code ec;
+    if (std::filesystem::exists(old_path, ec)) {
+        for (int i = 0; i < 10; ++i) {
+            if (DeleteFileW(old_path.c_str())) break;
+            Sleep(100);
+        }
+    }
+#endif
+}
+
+#ifdef _WIN32
+static std::wstring cli_utf8_to_wide(const std::string& s) {
+    if (s.empty()) return L"";
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) return L"";
+    std::wstring out(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len);
+    return out;
+}
+
+static bool cli_win_https_fetch(const std::string& url, std::string* body_out, const std::wstring* file_out, DWORD& status_out) {
+    status_out = 0;
+    if (!vmp_update::is_trusted_github_url(url)) return false;
+
+    HINTERNET hInet = InternetOpenW(L"VMP-CLI-Updater/1.0", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!hInet) return false;
+    DWORD timeout_ms = 15000;
+    InternetSetOptionW(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionW(hInet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    std::wstring cur = cli_utf8_to_wide(url);
+    HINTERNET hUrl = NULL;
+    for (int i = 0; i < 5; ++i) {
+        const wchar_t* headers = body_out
+            ? L"User-Agent: VMP-CLI-Updater/1.0\r\nAccept: application/vnd.github+json\r\n"
+            : L"User-Agent: VMP-CLI-Updater/1.0\r\n";
+        hUrl = InternetOpenUrlW(hInet, cur.c_str(),
+                                headers, -1,
+                                INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
+        if (!hUrl) break;
+        DWORD sc = 0, ss = sizeof(sc);
+        if (HttpQueryInfoW(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &sc, &ss, NULL)) {
+            status_out = sc;
+            if (sc == 301 || sc == 302 || sc == 307 || sc == 308) {
+                wchar_t loc[2048] = { 0 };
+                DWORD ls = sizeof(loc);
+                if (HttpQueryInfoW(hUrl, HTTP_QUERY_LOCATION, loc, &ls, NULL)) {
+                    InternetCloseHandle(hUrl);
+                    hUrl = NULL;
+                    cur = loc;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    if (!hUrl || status_out != 200) {
+        if (hUrl) InternetCloseHandle(hUrl);
+        InternetCloseHandle(hInet);
+        return false;
+    }
+
+    bool ok = true;
+    HANDLE hFile = INVALID_HANDLE_VALUE;
+    if (file_out) {
+        hFile = CreateFileW(file_out->c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hFile == INVALID_HANDLE_VALUE) ok = false;
+    } else if (body_out) {
+        body_out->clear();
+    }
+
+    char buf[32768];
+    DWORD nread = 0;
+    while (ok && InternetReadFile(hUrl, buf, sizeof(buf), &nread) && nread > 0) {
+        if (file_out) {
+            DWORD written = 0;
+            if (!WriteFile(hFile, buf, nread, &written, NULL) || written != nread) ok = false;
+        } else if (body_out) {
+            body_out->append(buf, nread);
+        }
+    }
+
+    if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInet);
+    return ok;
+}
+
+static bool cli_verify_pe_w(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = { 0 };
+    bool ok = false;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart >= 65536) {
+        BYTE hdr[2] = { 0, 0 };
+        DWORD n = 0;
+        if (ReadFile(h, hdr, 2, &n, NULL) && n == 2) ok = (hdr[0] == 0x4D && hdr[1] == 0x5A);
+    }
+    CloseHandle(h);
+    return ok;
+}
+#endif
+
+// 5. Command: update
+static int cmd_update(bool check_only) {
+    std::cout << Color::CYAN << "Checking for VMP CLI updates (current: " << VMP_VERSION_STRING << ")...\n" << Color::RESET;
+
+    std::string json;
+#ifdef _WIN32
+    DWORD http_status = 0;
+    if (!cli_win_https_fetch(vmp_update::GITHUB_RELEASES_API, &json, nullptr, http_status) || json.empty()) {
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to contact GitHub Releases API";
+        if (http_status != 0) std::cerr << " (HTTP " << http_status << ")";
+        std::cerr << ".\n" << Color::RESET;
+        return 1;
+    }
+#else
+    if (vmp_update::run_exec({ "which", "curl" }) != 0) {
+        std::cerr << Color::RED << "[VMP CLI Error] 'curl' is required to check for updates.\n" << Color::RESET;
+        return 1;
+    }
+    if (vmp_update::run_exec({
+            "curl", "-fsSL", "--proto", "=https", "--max-time", "12",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "User-Agent: VMP-CLI-Updater/1.0",
+            vmp_update::GITHUB_RELEASES_API
+        }, &json) != 0 || json.empty()) {
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to contact GitHub Releases API.\n" << Color::RESET;
+        return 1;
+    }
+#endif
+
+    vmp_update::UpdateRelease latest;
+    if (!vmp_update::pick_latest_release(json, latest)) {
+        std::cout << Color::GREEN << "✔ VMP CLI " << VMP_VERSION_STRING << " is up to date.\n" << Color::RESET;
+        return 0;
+    }
+
+    vmp_update::SemVer remote_ver = vmp_update::parse_semver(latest.tag_name);
+    vmp_update::SemVer local_ver = vmp_update::parse_semver(VMP_VERSION_STRING);
+    if (!vmp_update::is_remote_newer(remote_ver, local_ver)) {
+        std::cout << Color::GREEN << "✔ VMP CLI " << VMP_VERSION_STRING << " is already the latest version.\n" << Color::RESET;
+        return 0;
+    }
+
+    std::cout << Color::YELLOW << "New version available: " << latest.tag_name
+              << " (installed: " << VMP_VERSION_STRING << ")\n" << Color::RESET;
+    if (check_only) {
+        std::cout << "Run 'vmp-cli update' to download and install the latest CLI binary.\n";
+        return 0;
+    }
+
+#ifdef _WIN32
+    wchar_t exe_buf[MAX_PATH] = { 0 };
+    if (!GetModuleFileNameW(NULL, exe_buf, MAX_PATH)) {
+        std::cerr << Color::RED << "[VMP CLI Error] Could not determine executable path.\n" << Color::RESET;
+        return 1;
+    }
+    std::filesystem::path exe_path(exe_buf);
+    std::wstring new_path = (exe_path.parent_path() / L"vmp-cli.new.exe").wstring();
+    std::wstring old_path = (exe_path.parent_path() / L"vmp-cli.old.exe").wstring();
+    DeleteFileW(new_path.c_str());
+
+    std::cout << "Downloading latest Windows CLI binary from cli branch...\n";
+    DWORD dl_status = 0;
+    if (!cli_win_https_fetch(vmp_update::CLI_BIN_WIN_URL, nullptr, &new_path, dl_status) || !cli_verify_pe_w(new_path)) {
+        DeleteFileW(new_path.c_str());
+        std::cerr << Color::RED << "[VMP CLI Error] Download or integrity check failed";
+        if (dl_status != 0) std::cerr << " (HTTP " << dl_status << ")";
+        std::cerr << ".\n" << Color::RESET;
+        return 1;
+    }
+
+    DeleteFileW(old_path.c_str());
+    if (!MoveFileExW(exe_path.c_str(), old_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(new_path.c_str());
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to replace vmp-cli.exe (check permissions).\n" << Color::RESET;
+        return 1;
+    }
+    if (!MoveFileExW(new_path.c_str(), exe_path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        MoveFileW(old_path.c_str(), exe_path.c_str());
+        DeleteFileW(new_path.c_str());
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to finalize update; restored previous binary.\n" << Color::RESET;
+        return 1;
+    }
+
+    std::cout << Color::GREEN << "✔ VMP CLI updated successfully to " << latest.tag_name << "!\n" << Color::RESET;
+    return 0;
+#else
+#ifdef __APPLE__
+    const char* cli_url = vmp_update::CLI_BIN_MACOS_URL;
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    std::string exe_str;
+    if (sz > 0) {
+        std::string tmp(sz, '\0');
+        if (_NSGetExecutablePath(&tmp[0], &sz) == 0) exe_str = tmp.c_str();
+    }
+#else
+    const char* cli_url = vmp_update::CLI_BIN_LINUX_URL;
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    std::string exe_str = (n > 0) ? std::string(buf, static_cast<size_t>(n)) : "";
+#endif
+    if (exe_str.empty()) {
+        std::cerr << Color::RED << "[VMP CLI Error] Could not determine executable path.\n" << Color::RESET;
+        return 1;
+    }
+
+    std::error_code ec;
+    std::filesystem::path exe_path = std::filesystem::canonical(exe_str, ec);
+    if (ec) exe_path = exe_str;
+
+    std::string tmp_dir = vmp_update::make_temp_dir();
+    if (tmp_dir.empty()) {
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to create temporary directory.\n" << Color::RESET;
+        return 1;
+    }
+    std::string dl_path = tmp_dir + "/vmp-cli";
+
+    std::cout << "Downloading latest CLI binary from cli branch...\n";
+    if (vmp_update::run_exec({
+            "curl", "-fsSL", "--proto", "=https", "--max-time", "60",
+            "-H", "User-Agent: VMP-CLI-Updater/1.0",
+            "-o", dl_path,
+            cli_url
+        }) != 0 || !vmp_update::verify_executable_magic(dl_path)) {
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::cerr << Color::RED << "[VMP CLI Error] Download or executable verification failed.\n" << Color::RESET;
+        return 1;
+    }
+
+    std::filesystem::path staged = exe_path.parent_path() / "vmp-cli.new";
+    ec.clear();
+    std::filesystem::copy_file(dl_path, staged, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        std::filesystem::remove_all(tmp_dir, ec);
+        std::cerr << Color::RED << "[VMP CLI Error] Target directory is not writable (" << exe_path.parent_path().string() << ").\n" << Color::RESET
+                  << "Run: curl -fsSL https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.sh | bash\n";
+        return 1;
+    }
+    chmod(staged.c_str(), 0755);
+    std::filesystem::rename(staged, exe_path, ec);
+    std::filesystem::remove_all(tmp_dir, ec);
+    if (ec) {
+        std::filesystem::remove(staged, ec);
+        std::cerr << Color::RED << "[VMP CLI Error] Failed to replace " << exe_path.string() << ".\n" << Color::RESET;
+        return 1;
+    }
+
+    std::cout << Color::GREEN << "✔ VMP CLI updated successfully to " << latest.tag_name << "!\n" << Color::RESET;
+    return 0;
+#endif
+}
+
 static void init_terminal_console() {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
@@ -534,6 +805,7 @@ static void init_terminal_console() {
 
 int main(int argc, char* argv[]) {
     init_terminal_console();
+    cleanup_old_cli_exe();
     if (argc < 2) {
         cmd_hw_accel();
         std::cout << Color::BOLD << "USAGE REFERENCE:\n" << Color::RESET
@@ -583,6 +855,15 @@ int main(int argc, char* argv[]) {
         std::vector<std::string> sub_args;
         for (int i = 2; i < argc; i++) sub_args.push_back(argv[i]);
         return cmd_resume(sub_args);
+    }
+
+    if (command == "update" || command == "--update" || command == "check-update") {
+        bool check_only = (command == "check-update");
+        for (int i = 2; i < argc; i++) {
+            std::string a = argv[i];
+            if (a == "--check" || a == "-c") check_only = true;
+        }
+        return cmd_update(check_only);
     }
 
     if (command == "benchmark") {

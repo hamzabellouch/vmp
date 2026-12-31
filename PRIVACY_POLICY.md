@@ -76,7 +76,7 @@ vmp_cli resume --clear
 
 **C. Remove All Application Files & Cache:**
 ```bash
-rm -rf ~/.config/vmp ~/.local/bin/vmp_engine ~/.local/bin/vmp_cli ~/.local/share/applications/vmp.desktop
+rm -rf ~/.config/vmp ~/.local/bin/VMP ~/.local/bin/vmp ~/.local/bin/vmp-cli ~/.local/bin/vmp_cli ~/.local/share/applications/vmp.desktop
 ```
 
 
@@ -165,7 +165,7 @@ vmp_cli resume --clear
 
 **ج. حذف كافة ملفات التطبيق والإعدادات المحلية:**
 ```bash
-rm -rf ~/.config/vmp ~/.local/bin/vmp_engine ~/.local/bin/vmp_cli ~/.local/share/applications/vmp.desktop
+rm -rf ~/.config/vmp ~/.local/bin/VMP ~/.local/bin/vmp ~/.local/bin/vmp-cli ~/.local/bin/vmp_cli ~/.local/share/applications/vmp.desktop
 ```
 
 

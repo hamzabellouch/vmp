@@ -610,9 +610,7 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-#ifdef _WIN32
     Updater::CleanupOldExecutable();
-#endif
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -1730,7 +1728,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
                     Updater::CheckForUpdates(glfwGetWin32Window(window));
 #else
-                    Updater::OpenReleasesPage();
+                    Updater::CheckForUpdates();
 #endif
                     break;
                 }

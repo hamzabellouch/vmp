@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "update_utils.h"
 #include <cstdlib>
 
 #ifdef _WIN32
@@ -30,7 +31,32 @@
 namespace {
     const wchar_t* GITHUB_REPO_URL      = L"https://github.com/hamzabellouch/vmp";
     const wchar_t* GITHUB_RELEASES_URL  = L"https://github.com/hamzabellouch/vmp/releases";
-    const wchar_t* GITHUB_API_URL       = L"https://api.github.com/repos/hamzabellouch/vmp/releases/latest";
+    const wchar_t* GITHUB_API_URL       = L"https://api.github.com/repos/hamzabellouch/vmp/releases?per_page=15";
+
+    std::wstring Utf8ToWide(const std::string& s) {
+        if (s.empty()) return L"";
+        int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+        if (len <= 0) return L"";
+        std::wstring out(len, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len);
+        return out;
+    }
+
+    bool VerifyPeExecutableW(const std::wstring& path) {
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz = { 0 };
+        bool ok = false;
+        if (GetFileSizeEx(h, &sz) && sz.QuadPart >= 65536) {
+            BYTE hdr[2] = { 0, 0 };
+            DWORD readBytes = 0;
+            if (ReadFile(h, hdr, 2, &readBytes, NULL) && readBytes == 2) {
+                ok = (hdr[0] == 0x4D && hdr[1] == 0x5A); // MZ
+            }
+        }
+        CloseHandle(h);
+        return ok;
+    }
 
     // Midnight Navy Theme Palette (matching Zero)
     const COLORREF CLR_BG           = RGB(20, 26, 36);     // #141A24 Deep Midnight Navy
@@ -592,22 +618,25 @@ namespace {
             return;
         }
 
-        int wlen = MultiByteToWideChar(CP_UTF8, 0, rawJson.c_str(), -1, nullptr, 0);
-        std::wstring json(wlen, 0);
-        MultiByteToWideChar(CP_UTF8, 0, rawJson.c_str(), -1, &json[0], wlen);
+        vmp_update::UpdateRelease latest;
+        if (!vmp_update::pick_latest_release(rawJson, latest)) {
+            ctx->releaseInfo.checkSucceeded = true;
+            ctx->releaseInfo.isUpdateAvailable = false;
+            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            return;
+        }
 
-        std::wstring tagName = ExtractJsonField(json, L"tag_name");
-        std::wstring releaseTitle = ExtractJsonField(json, L"name");
-        std::wstring htmlUrl = ExtractJsonField(json, L"html_url");
-        std::wstring body = ExtractJsonField(json, L"body");
-
-        ctx->releaseInfo.tagName = tagName;
-        ctx->releaseInfo.releaseTitle = releaseTitle;
-        ctx->releaseInfo.htmlUrl = htmlUrl.empty() ? GITHUB_RELEASES_URL : htmlUrl;
-        ctx->releaseInfo.releaseNotes = body;
+        ctx->releaseInfo.tagName = Utf8ToWide(latest.tag_name);
+        ctx->releaseInfo.releaseTitle = Utf8ToWide(latest.name);
+        ctx->releaseInfo.htmlUrl = latest.html_url.empty() ? GITHUB_RELEASES_URL : Utf8ToWide(latest.html_url);
         ctx->releaseInfo.checkSucceeded = true;
 
-        std::vector<AssetInfo> assets = ExtractAssets(json);
+        std::vector<AssetInfo> assets;
+        assets.reserve(latest.assets.size());
+        for (const auto& a : latest.assets) {
+            if (!vmp_update::is_trusted_github_url(a.download_url)) continue;
+            assets.push_back({ Utf8ToWide(a.name), Utf8ToWide(a.download_url) });
+        }
 
         if (ctx->isSetupInstall) {
             for (const auto& a : assets) {
@@ -645,9 +674,9 @@ namespace {
             }
         }
 
-        SemVer remoteVer = ParseVersion(tagName);
-        SemVer localVer = ParseVersion(GetCurrentVersionW());
-        ctx->releaseInfo.isUpdateAvailable = IsRemoteNewer(remoteVer, localVer);
+        vmp_update::SemVer remoteVer = vmp_update::parse_semver(latest.tag_name);
+        vmp_update::SemVer localVer = vmp_update::parse_semver(VMP_VERSION_STRING);
+        ctx->releaseInfo.isUpdateAvailable = vmp_update::is_remote_newer(remoteVer, localVer);
 
         if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
     }
@@ -692,6 +721,7 @@ namespace {
         std::wstring currentUrl = downloadUrl;
         HINTERNET hUrl = NULL;
 
+        DWORD finalStatusCode = 0;
         for (int redirectCount = 0; redirectCount < 5; ++redirectCount) {
             hUrl = InternetOpenUrlW(hInternet, currentUrl.c_str(),
                                     L"User-Agent: VMP-Updater/1.0\r\n", -1,
@@ -701,6 +731,7 @@ namespace {
             DWORD statusCode = 0;
             DWORD statusSize = sizeof(statusCode);
             if (HttpQueryInfoW(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &statusCode, &statusSize, NULL)) {
+                finalStatusCode = statusCode;
                 if (statusCode == 301 || statusCode == 302 || statusCode == 307 || statusCode == 308) {
                     wchar_t redirectLocation[2048] = { 0 };
                     DWORD locSize = sizeof(redirectLocation);
@@ -715,11 +746,14 @@ namespace {
             break;
         }
 
-        if (!hUrl) {
+        if (!hUrl || finalStatusCode != 200) {
+            if (hUrl) InternetCloseHandle(hUrl);
             InternetCloseHandle(hInternet);
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
-                ctx->downloadError = L"Failed to open download stream from GitHub.";
+                ctx->downloadError = (finalStatusCode != 0 && finalStatusCode != 200)
+                    ? (L"GitHub download returned HTTP " + std::to_wstring(finalStatusCode) + L".")
+                    : L"Failed to open download stream from GitHub.";
             }
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
             return;
@@ -786,7 +820,26 @@ namespace {
             return;
         }
 
+        if (totalDownloaded == 0) {
+            DeleteFileW(targetTmp.c_str());
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                ctx->downloadError = L"Downloaded update file is empty.";
+            }
+            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
+            return;
+        }
+
         if (ctx->isSetupInstall) {
+            if (!VerifyPeExecutableW(targetTmp)) {
+                DeleteFileW(targetTmp.c_str());
+                {
+                    std::lock_guard<std::mutex> lk(ctx->mtx);
+                    ctx->downloadError = L"Downloaded installer failed integrity validation.";
+                }
+                if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
+                return;
+            }
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
                 ctx->downloadedSetupPath = targetTmp;
@@ -824,10 +877,11 @@ namespace {
             MoveFileExW(targetTmp.c_str(), newExePath.c_str(), MOVEFILE_REPLACE_EXISTING);
         }
 
-        if (GetFileAttributesW(newExePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (!VerifyPeExecutableW(newExePath)) {
+            DeleteFileW(newExePath.c_str());
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
-                ctx->downloadError = L"Failed to prepare new VMP executable.";
+                ctx->downloadError = L"Downloaded VMP executable failed integrity validation.";
             }
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
             return;
@@ -1389,13 +1443,478 @@ void Updater::OpenReleasesPage() {
 
 #else
 
+#include <atomic>
+#include <climits>
+#include <filesystem>
+#include <iostream>
+#include <thread>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+#ifndef VMP_VERSION_STRING
+#define VMP_VERSION_STRING "v0.0.5-beta"
+#endif
+
+namespace {
+
+    std::atomic<bool> g_posix_update_running{false};
+
+    bool has_command(const std::string& cmd) {
+        return vmp_update::run_exec({ "which", cmd }) == 0;
+    }
+
+    std::string get_self_exe_path() {
+#ifdef __APPLE__
+        uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        if (size == 0) return "";
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(&buf[0], &size) != 0) return "";
+        std::error_code ec;
+        auto canon = std::filesystem::canonical(buf.c_str(), ec);
+        return ec ? std::string(buf.c_str()) : canon.string();
+#else
+        char buf[PATH_MAX];
+        ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+        if (n <= 0) return "";
+        buf[n] = '\0';
+        return std::string(buf);
+#endif
+    }
+
+#ifdef __APPLE__
+    std::string escape_applescript_str(const std::string& s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (c == '\\' || c == '"') out.push_back('\\');
+            out.push_back(c);
+        }
+        return out;
+    }
+#endif
+
+    void show_info_dialog(const std::string& title, const std::string& message) {
+        std::cout << "[VMP Updater] " << title << ": " << message << std::endl;
+#ifdef __APPLE__
+        std::string script = "display dialog \"" + escape_applescript_str(message) +
+                             "\" with title \"" + escape_applescript_str(title) +
+                             "\" buttons {\"OK\"} default button \"OK\"";
+        (void)vmp_update::run_exec({ "osascript", "-e", script });
+#else
+        if (has_command("zenity")) {
+            (void)vmp_update::run_exec({ "zenity", "--info", "--title=" + title, "--text=" + message, "--no-markup" });
+        } else if (has_command("kdialog")) {
+            (void)vmp_update::run_exec({ "kdialog", "--title", title, "--msgbox", message });
+        }
+#endif
+    }
+
+    // Returns: 1 = Update now, 2 = Open GitHub Releases, 0 = Cancel/Later
+    int show_update_prompt(const std::string& title, const std::string& message, const std::string& primary_label) {
+        std::cout << "[VMP Updater] " << title << ": " << message << std::endl;
+#ifdef __APPLE__
+        std::string out;
+        std::string script = "button returned of (display dialog \"" + escape_applescript_str(message) +
+                             "\" with title \"" + escape_applescript_str(title) +
+                             "\" buttons {\"Later\", \"Go to GitHub\", \"" + escape_applescript_str(primary_label) +
+                             "\"} default button \"" + escape_applescript_str(primary_label) + "\")";
+        int rc = vmp_update::run_exec({ "osascript", "-e", script }, &out);
+        if (rc != 0) return 0;
+        if (out.find(primary_label) != std::string::npos) return 1;
+        if (out.find("Go to GitHub") != std::string::npos) return 2;
+        return 0;
+#else
+        if (has_command("zenity")) {
+            std::string out;
+            int rc = vmp_update::run_exec({
+                "zenity", "--question",
+                "--title=" + title,
+                "--text=" + message,
+                "--no-markup",
+                "--ok-label=" + primary_label,
+                "--cancel-label=Later",
+                "--extra-button=Go to GitHub"
+            }, &out);
+            if (rc == 0) return 1;
+            if (out.find("Go to GitHub") != std::string::npos) return 2;
+            return 0;
+        }
+        if (has_command("kdialog")) {
+            int rc = vmp_update::run_exec({
+                "kdialog", "--title", title,
+                "--yesnocancel", message,
+                "--yes-label", primary_label,
+                "--no-label", "Go to GitHub",
+                "--cancel-label", "Later"
+            });
+            if (rc == 0) return 1;
+            if (rc == 1) return 2;
+            return 0;
+        }
+        // Headless fallback: open Releases page
+        return 2;
+#endif
+    }
+
+    bool fetch_url_to_string(const std::string& url, std::string& out) {
+        if (!vmp_update::is_trusted_github_url(url)) return false;
+        int rc = vmp_update::run_exec({
+            "curl", "-fsSL", "--proto", "=https", "--max-time", "12",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "User-Agent: VMP-Updater/1.0",
+            url
+        }, &out);
+        return rc == 0 && !out.empty();
+    }
+
+    bool download_url_to_file(const std::string& url, const std::string& dest_path) {
+        if (!vmp_update::is_trusted_github_url(url)) return false;
+        int rc = vmp_update::run_exec({
+            "curl", "-fsSL", "--proto", "=https", "--max-time", "180",
+            "-H", "User-Agent: VMP-Updater/1.0",
+            "-o", dest_path,
+            url
+        });
+        return rc == 0;
+    }
+
+    std::string find_file_recursive(const std::filesystem::path& root, const std::string& filename) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root, ec)) {
+            if (ec) break;
+            if (entry.is_regular_file(ec) && entry.path().filename() == filename) {
+                return entry.path().string();
+            }
+        }
+        return "";
+    }
+
+#ifdef __APPLE__
+    std::string get_macos_app_bundle_path(const std::string& exe_path) {
+        // Expect .../VMP.app/Contents/MacOS/VMP
+        std::filesystem::path p(exe_path);
+        std::filesystem::path macos_dir = p.parent_path();
+        std::filesystem::path contents_dir = macos_dir.parent_path();
+        std::filesystem::path app_dir = contents_dir.parent_path();
+        if (macos_dir.filename() == "MacOS" && contents_dir.filename() == "Contents" && app_dir.extension() == ".app") {
+            return app_dir.string();
+        }
+        return "";
+    }
+
+    std::string find_app_bundle_recursive(const std::filesystem::path& root, const std::string& app_name) {
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(root, ec)) {
+            if (ec) break;
+            if (entry.is_directory(ec) && entry.path().filename() == app_name) {
+                return entry.path().string();
+            }
+        }
+        return "";
+    }
+#endif
+
+    void run_posix_update_flow() {
+        struct Guard {
+            ~Guard() { g_posix_update_running.store(false); }
+        } guard;
+
+        if (!has_command("curl")) {
+            show_info_dialog("VMP - Check for Updates",
+                             "curl is required to check for updates automatically.\nOpening GitHub Releases instead.");
+            Updater::OpenReleasesPage();
+            return;
+        }
+
+        std::string json;
+        if (!fetch_url_to_string(vmp_update::GITHUB_RELEASES_API, json)) {
+            show_info_dialog("VMP - Update Check Failed",
+                             "Unable to reach GitHub Releases API.\nPlease check your internet connection.");
+            return;
+        }
+
+        vmp_update::UpdateRelease latest;
+        if (!vmp_update::pick_latest_release(json, latest)) {
+            show_info_dialog("VMP - Check for Updates", "You are up to date!");
+            return;
+        }
+
+        vmp_update::SemVer remote_ver = vmp_update::parse_semver(latest.tag_name);
+        vmp_update::SemVer local_ver = vmp_update::parse_semver(VMP_VERSION_STRING);
+        if (!vmp_update::is_remote_newer(remote_ver, local_ver)) {
+            show_info_dialog("VMP - Up to Date",
+                             std::string("VMP ") + VMP_VERSION_STRING + " is currently the latest version.");
+            return;
+        }
+
+        std::string releases_url = latest.html_url.empty() ? vmp_update::GITHUB_RELEASES_URL : latest.html_url;
+        std::string exe_path = get_self_exe_path();
+        std::error_code ec;
+
+#ifdef __APPLE__
+        std::string app_bundle = get_macos_app_bundle_path(exe_path);
+        bool is_portable = !app_bundle.empty() &&
+                           std::filesystem::exists(std::filesystem::path(app_bundle) / "Contents" / "MacOS" / "config.ini", ec);
+
+        std::string asset_name, asset_url;
+        for (const auto& a : latest.assets) {
+            if (!vmp_update::is_trusted_github_url(a.download_url)) continue;
+            if (is_portable && vmp_update::contains_ci(a.name, "macos") &&
+                vmp_update::contains_ci(a.name, "portable") && vmp_update::ends_with_ci(a.name, ".zip")) {
+                asset_name = a.name;
+                asset_url = a.download_url;
+                break;
+            }
+            if (!is_portable && vmp_update::contains_ci(a.name, "macos") && vmp_update::ends_with_ci(a.name, ".dmg")) {
+                asset_name = a.name;
+                asset_url = a.download_url;
+                break;
+            }
+        }
+
+        if (asset_url.empty()) {
+            int choice = show_update_prompt("VMP - Update Available",
+                                            "New version " + latest.tag_name + " is available (installed: " + VMP_VERSION_STRING + ").",
+                                            "Open Releases");
+            if (choice != 0) Updater::OpenReleasesPage();
+            return;
+        }
+
+        std::string action_label = is_portable ? "Update In-Place" : "Download DMG";
+        std::string prompt = "New version " + latest.tag_name + " is available!\n"
+                             "Installed: " + std::string(VMP_VERSION_STRING) + "\n"
+                             "Package: " + asset_name;
+        int choice = show_update_prompt("VMP - Update Available", prompt, action_label);
+        if (choice == 2) {
+            vmp_update::spawn_detached({ "open", releases_url });
+            return;
+        }
+        if (choice != 1) return;
+
+        if (is_portable) {
+            std::string tmp_dir = vmp_update::make_temp_dir();
+            if (tmp_dir.empty()) {
+                show_info_dialog("VMP - Update Failed", "Failed to create temporary directory.");
+                return;
+            }
+            std::string zip_path = tmp_dir + "/" + asset_name;
+            bool ok = download_url_to_file(asset_url, zip_path) &&
+                      vmp_update::verify_archive_magic(zip_path, true) &&
+                      vmp_update::run_exec({ "unzip", "-q", zip_path, "-d", tmp_dir + "/extract" }) == 0;
+            std::string new_app = ok ? find_app_bundle_recursive(tmp_dir + "/extract", "VMP.app") : "";
+            std::string new_bin = new_app.empty() ? "" : (new_app + "/Contents/MacOS/VMP");
+            if (new_bin.empty() || !vmp_update::verify_executable_magic(new_bin)) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed", "Downloaded macOS portable package failed verification.");
+                return;
+            }
+
+            std::string old_app = app_bundle + ".old";
+            std::filesystem::remove_all(old_app, ec);
+            ec.clear();
+            std::filesystem::rename(app_bundle, old_app, ec);
+            if (ec) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed", "Could not replace VMP.app (check folder permissions).");
+                return;
+            }
+            std::filesystem::rename(new_app, app_bundle, ec);
+            if (ec) {
+                // Fallback copy across filesystems (e.g. /tmp -> /Volumes or user folder)
+                ec.clear();
+                std::filesystem::copy(new_app, app_bundle,
+                                      std::filesystem::copy_options::recursive | std::filesystem::copy_options::copy_symlinks, ec);
+            }
+            if (ec) {
+                std::error_code rec;
+                std::filesystem::rename(old_app, app_bundle, rec);
+                std::filesystem::remove_all(tmp_dir, rec);
+                show_info_dialog("VMP - Update Failed", "Failed to install the new VMP.app bundle.");
+                return;
+            }
+            chmod((app_bundle + "/Contents/MacOS/VMP").c_str(), 0755);
+            std::filesystem::remove_all(tmp_dir, ec);
+            vmp_update::spawn_detached({ "open", "-n", app_bundle });
+            std::exit(0);
+        } else {
+            const char* home = std::getenv("HOME");
+            std::string dl_dir = (home && *home) ? (std::string(home) + "/Downloads") : "/tmp";
+            std::filesystem::create_directories(dl_dir, ec);
+            std::string dmg_path = dl_dir + "/" + asset_name;
+            if (!download_url_to_file(asset_url, dmg_path)) {
+                show_info_dialog("VMP - Update Failed", "Failed to download " + asset_name + ".");
+                return;
+            }
+            vmp_update::spawn_detached({ "open", dmg_path });
+            show_info_dialog("VMP - Update Downloaded",
+                             "Opened " + asset_name + ".\nDrag VMP.app into /Applications to replace the current version.");
+        }
+#else
+        // Linux: detect AppImage, .deb install, or .tar.gz / user binary install
+        const char* appimage_env = std::getenv("APPIMAGE");
+        bool is_appimage = (appimage_env && *appimage_env);
+        std::string dpkg_status;
+        bool is_deb = !is_appimage && exe_path.rfind("/usr/bin/", 0) == 0 &&
+                      vmp_update::run_exec({ "dpkg-query", "-W", "-f=${Status}", "vmp" }, &dpkg_status) == 0 &&
+                      dpkg_status.find("install ok installed") != std::string::npos;
+
+        std::string asset_name, asset_url;
+        for (const auto& a : latest.assets) {
+            if (!vmp_update::is_trusted_github_url(a.download_url)) continue;
+            if (is_appimage && vmp_update::contains_ci(a.name, "linux") && vmp_update::ends_with_ci(a.name, ".appimage")) {
+                asset_name = a.name; asset_url = a.download_url; break;
+            }
+            if (is_deb && vmp_update::contains_ci(a.name, "linux") && vmp_update::ends_with_ci(a.name, ".deb")) {
+                asset_name = a.name; asset_url = a.download_url; break;
+            }
+            if (!is_appimage && !is_deb && vmp_update::contains_ci(a.name, "linux") && vmp_update::ends_with_ci(a.name, ".tar.gz")) {
+                asset_name = a.name; asset_url = a.download_url; break;
+            }
+        }
+
+        if (asset_url.empty()) {
+            int choice = show_update_prompt("VMP - Update Available",
+                                            "New version " + latest.tag_name + " is available (installed: " + VMP_VERSION_STRING + ").",
+                                            "Open Releases");
+            if (choice != 0) Updater::OpenReleasesPage();
+            return;
+        }
+
+        std::string action_label = is_deb ? "Install Update" : "Update In-Place";
+        std::string prompt = "New version " + latest.tag_name + " is available!\n"
+                             "Installed: " + std::string(VMP_VERSION_STRING) + "\n"
+                             "Package: " + asset_name;
+        int choice = show_update_prompt("VMP - Update Available", prompt, action_label);
+        if (choice == 2) {
+            vmp_update::spawn_detached({ "xdg-open", releases_url });
+            return;
+        }
+        if (choice != 1) return;
+
+        if (is_appimage) {
+            std::string appimage_path = appimage_env;
+            std::string tmp_path = appimage_path + ".download.tmp";
+            if (!download_url_to_file(asset_url, tmp_path) || !vmp_update::verify_executable_magic(tmp_path)) {
+                std::filesystem::remove(tmp_path, ec);
+                show_info_dialog("VMP - Update Failed", "Downloaded AppImage failed verification.");
+                return;
+            }
+            chmod(tmp_path.c_str(), 0755);
+            std::filesystem::rename(tmp_path, appimage_path, ec);
+            if (ec) {
+                std::filesystem::remove(tmp_path, ec);
+                show_info_dialog("VMP - Update Failed", "Could not replace AppImage (check folder write permissions).");
+                return;
+            }
+            vmp_update::spawn_detached({ appimage_path }, true);
+            std::exit(0);
+        } else if (is_deb) {
+            std::string tmp_dir = vmp_update::make_temp_dir();
+            if (tmp_dir.empty()) {
+                show_info_dialog("VMP - Update Failed", "Failed to create temporary directory.");
+                return;
+            }
+            std::string deb_path = tmp_dir + "/" + asset_name;
+            if (!download_url_to_file(asset_url, deb_path)) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed", "Failed to download " + asset_name + ".");
+                return;
+            }
+            if (has_command("pkexec") && has_command("apt")) {
+                int rc = vmp_update::run_exec({ "pkexec", "apt", "install", "-y", deb_path });
+                std::filesystem::remove_all(tmp_dir, ec);
+                if (rc == 0) {
+                    show_info_dialog("VMP - Update Complete",
+                                     "VMP has been updated to " + latest.tag_name + ".\nPlease restart VMP.");
+                } else {
+                    show_info_dialog("VMP - Update Cancelled",
+                                     "Package installation did not complete. You can also download the update from GitHub Releases.");
+                }
+            } else {
+                show_info_dialog("VMP - Update Downloaded",
+                                 "Install with:\nsudo apt install -y " + deb_path);
+            }
+        } else {
+            // Portable / ~/.local/bin/VMP install via .tar.gz
+            std::string tmp_dir = vmp_update::make_temp_dir();
+            if (tmp_dir.empty()) {
+                show_info_dialog("VMP - Update Failed", "Failed to create temporary directory.");
+                return;
+            }
+            std::string tar_path = tmp_dir + "/" + asset_name;
+            bool ok = download_url_to_file(asset_url, tar_path) &&
+                      vmp_update::verify_archive_magic(tar_path, false) &&
+                      vmp_update::run_exec({ "tar", "-xzf", tar_path, "-C", tmp_dir }) == 0;
+            std::string new_bin = ok ? find_file_recursive(tmp_dir, "VMP") : "";
+            if (new_bin.empty() || !vmp_update::verify_executable_magic(new_bin)) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed", "Downloaded Linux archive failed verification.");
+                return;
+            }
+            std::filesystem::path target_bin(exe_path);
+            std::filesystem::path staged_bin = target_bin.parent_path() / "VMP.new";
+            std::filesystem::copy_file(new_bin, staged_bin, std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed",
+                                 "Target directory is not writable. Download from GitHub Releases or run install.sh.");
+                return;
+            }
+            chmod(staged_bin.c_str(), 0755);
+            std::filesystem::rename(staged_bin, target_bin, ec);
+            if (ec) {
+                std::filesystem::remove(staged_bin, ec);
+                std::filesystem::remove_all(tmp_dir, ec);
+                show_info_dialog("VMP - Update Failed", "Failed to replace VMP executable.");
+                return;
+            }
+            // Refresh helper script if bundled in the release archive
+            std::string new_yt = find_file_recursive(tmp_dir, "vmp_yt_resolve.py");
+            if (!new_yt.empty()) {
+                const char* home = std::getenv("HOME");
+                if (home && *home) {
+                    std::filesystem::path share_dir = std::filesystem::path(home) / ".local" / "share" / "vmp";
+                    if (std::filesystem::exists(share_dir, ec)) {
+                        std::filesystem::copy_file(new_yt, share_dir / "vmp_yt_resolve.py",
+                                                   std::filesystem::copy_options::overwrite_existing, ec);
+                    }
+                }
+            }
+            std::filesystem::remove_all(tmp_dir, ec);
+            vmp_update::spawn_detached({ exe_path });
+            std::exit(0);
+        }
+#endif
+    }
+
+} // namespace
+
+void Updater::CheckForUpdates() {
+    bool expected = false;
+    if (!g_posix_update_running.compare_exchange_strong(expected, true)) {
+        return;
+    }
+    std::thread(run_posix_update_flow).detach();
+}
+
+void Updater::CleanupOldExecutable() {
+#ifdef __APPLE__
+    std::string exe_path = get_self_exe_path();
+    std::string app_bundle = get_macos_app_bundle_path(exe_path);
+    if (!app_bundle.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(app_bundle + ".old", ec);
+    }
+#endif
+}
+
 void Updater::OpenReleasesPage() {
 #ifdef __APPLE__
-    int rc = std::system("open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
-    (void)rc;
+    vmp_update::spawn_detached({ "open", vmp_update::GITHUB_RELEASES_URL });
 #else
-    int rc = std::system("xdg-open \"https://github.com/hamzabellouch/vmp/releases\" >/dev/null 2>&1 &");
-    (void)rc;
+    vmp_update::spawn_detached({ "xdg-open", vmp_update::GITHUB_RELEASES_URL });
 #endif
 }
 

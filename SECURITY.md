@@ -29,7 +29,7 @@ You can report vulnerabilities through:
 When reporting, please include:
 - Operating System (Linux distribution & kernel version or Windows 10/11 build)
 - GPU model and installed graphics driver version (e.g., Mesa VA-API, Direct3D11, NVIDIA driver)
-- VMP application version (`vmp_engine --version` or `vmp_cli --version`)
+- VMP application version (`VMP --version` or `vmp-cli --version`)
 - Sample video stream specs, container format, or a minimal reproducible sample file
 - Reproduction steps, terminal output, GDB backtrace, or AddressSanitizer logs if available
 - A clear explanation of the potential security or system impact

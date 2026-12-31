@@ -21,7 +21,7 @@ When submitting a bug report, please make sure your issue contains **sufficient 
 
 - Linux distribution, desktop environment (GNOME, KDE Plasma, XFCE, Wayland/X11), and kernel version (`uname -r`)
 - GPU model and installed graphics driver version (e.g., Mesa Intel/Radeon VA-API, NVIDIA proprietary driver)
-- VMP application version (`vmp_engine --version` or `vmp_cli --version`)
+- VMP application version (`VMP --version` or `vmp-cli --version`)
 - Target media file technical specs (codec, resolution, bitrate, container) or a minimal reproducible sample
 - Exact steps to reproduce the bug
 - Terminal logs, GDB backtrace, or AddressSanitizer output if applicable
@@ -95,7 +95,7 @@ To build VMP locally on Linux:
    **Run:**
    ```bash
    # Desktop GUI Player
-   ./build/desktop/vmp_engine /path/to/video.mp4
+   ./build/desktop/VMP /path/to/video.mp4
 
    # CLI Tool
    ./build/cli/vmp_cli info /path/to/video.mp4

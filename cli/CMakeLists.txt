@@ -30,6 +30,10 @@ target_link_libraries(vmp_cli
     vmp_core
 )
 
+if(WIN32)
+    target_link_libraries(vmp_cli PRIVATE wininet)
+endif()
+
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     if(NOT MSVC)
         target_compile_options(vmp_cli PRIVATE -mavx2 -mfma)

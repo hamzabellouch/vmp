@@ -126,12 +126,11 @@ The project is architected into clean, modular components powered by a shared co
 VMP/
 ├── core/                                    # Shared C++23 Media & Hardware Decoder Core
 │   ├── CMakeLists.txt                       # Core static library configuration
-│   ├── include/                             # Public headers (hw_decoder, video_player, audio_engine, etc.)
+│   ├── include/                             # Public headers (hw_decoder, video_player, update_utils, etc.)
 │   └── src/                                 # Audio engine (SDL2/Sonic), HW decoders, telemetry, subtitles
 │
 ├── cli/                                     # Command-Line Interface (Headless)
 │   ├── CMakeLists.txt                       # Standalone CLI build configuration
-│   ├── README.md                            # CLI documentation and commands
 │   └── src/                                 # Headless benchmark and metadata probe (vmp-cli / vmp-cli.exe)
 │
 ├── desktop/                                 # Desktop GUI Application
@@ -170,7 +169,7 @@ VMP/
 
 Switch between targeted automation and deep graphical playback:
 
-* **VMP Desktop (GUI):** Modern OpenGL 3.3 Core Profile video player with full VLC-style controls, GLSL post-processing shaders, timeline preview thumbnails, and Windows in-app update checking.
+* **VMP Desktop (GUI):** Modern OpenGL 3.3 Core Profile video player with full VLC-style controls, GLSL post-processing shaders, timeline preview thumbnails, and cross-platform update checking (Windows, Linux & macOS).
 * **VMP CLI (Headless):** Standalone command-line tool for video probing, speed benchmarks, telemetry reporting, and hardware decoder discovery with zero GUI dependencies.
 
 ### Hardware Acceleration & Smart Routing
@@ -358,6 +357,7 @@ cp -f cli/build/vmp-cli ~/.local/bin/vmp-cli
 chmod +x ~/.local/bin/vmp-cli
 ln -sf ~/.local/bin/vmp-cli ~/.local/bin/vmp_cli
 ```
+*(For system-wide installation, copy to `/usr/local/bin/vmp-cli` with `sudo` and remove with `sudo rm -f /usr/local/bin/vmp-cli /usr/local/bin/vmp_cli`.)*
 
 #### Updating a Source Installation
 
@@ -447,7 +447,13 @@ vmp-cli hw-accel
 # Manage playback resumption history (list or clear saved timestamps)
 vmp-cli resume --list
 vmp-cli resume --clear
+
+# Check for newer releases or self-update from the cli branch
+vmp-cli update --check
+vmp-cli update
 ```
+
+`benchmark` reports average decoding FPS, 1% Low FPS, average per-frame latency (ms), hardware decoder probe status, and optional JSON telemetry export via `--export-stats`.
 
 
 ## Technical Comparison: VMP vs. VLC Media Player
