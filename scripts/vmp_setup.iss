@@ -1,7 +1,7 @@
 ; Inno Setup installer script for VMP (Video Max Player) on Windows
 
 #define MyAppName "VMP"
-#define MyAppVersion "0.0.5-beta"
+#define MyAppVersion "0.1.0-beta"
 #define MyAppPublisher "Hamza Bellouch"
 #define MyAppURL "https://github.com/hamzabellouch/vmp"
 #define MyAppExeName "VMP.exe"

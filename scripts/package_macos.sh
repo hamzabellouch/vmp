@@ -11,7 +11,7 @@ cmake --build "$ROOT_DIR/build" -j$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/de
 
 mkdir -p "$ROOT_DIR/dist"
 
-VERSION="v0.0.5-beta"
+VERSION="v0.1.0-beta"
 ARCH="$(uname -m)"
 
 # ==============================================================================
@@ -53,9 +53,9 @@ create_app_bundle() {
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.0.5</string>
+    <string>0.1.0</string>
     <key>CFBundleVersion</key>
-    <string>0.0.5</string>
+    <string>0.1.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>

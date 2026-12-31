@@ -6,8 +6,8 @@ The following versions of VMP are currently supported with security, stability, 
 
 | Version       | Supported          |
 | ------------- | ------------------ |
-| >= 0.0.5-beta | :white_check_mark: |
-| < 0.0.5-beta  | :x:                |
+| >= 0.1.0-beta | :white_check_mark: |
+| < 0.1.0-beta  | :x:                |
 
 
 

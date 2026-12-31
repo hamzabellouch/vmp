@@ -1690,14 +1690,9 @@ WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool 
 
 int ShaderRenderer::hit_test_welcome_screen(int win_w, int win_h, double mx, double my, bool is_fullscreen) {
     auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
-    // 1: Open File (dock button or center play emblem)
+    // 1: Open File (dock button only; center play icon is decorative)
     if (mx >= geom.btn_open_x && mx <= geom.btn_open_x + geom.btn_open_w &&
         my >= geom.btn_y && my <= geom.btn_y + geom.btn_h) {
-        return 1;
-    }
-    float dx = static_cast<float>(mx) - geom.center_x;
-    float dy = static_cast<float>(my) - geom.center_y;
-    if (dx * dx + dy * dy <= geom.outer_ring_r * geom.outer_ring_r) {
         return 1;
     }
     // 2: Select Folder
@@ -1715,6 +1710,8 @@ int ShaderRenderer::hit_test_welcome_screen(int win_w, int win_h, double mx, dou
 
 void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen, const std::string& hw_label, float dock_pill_pos, float dock_hover_boost) {
     (void)hw_label;
+    (void)mouse_x;
+    (void)mouse_y;
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
     // Deep midnight obsidian canvas (#060A11)
@@ -1724,43 +1721,19 @@ void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x,
     auto geom = get_welcome_geometry(win_w, win_h, is_fullscreen);
     float s = geom.scale;
 
-    int hover_hit = hit_test_welcome_screen(win_w, win_h, mouse_x, mouse_y, is_fullscreen);
-    bool open_hover = (hover_hit == 1);
-
     // 1. Cinematic ambient radial spotlight behind center hero
     float big_glow_r = std::min(static_cast<float>(win_w), static_cast<float>(win_h)) * 0.68f;
     draw_ui_radial_glow(geom.center_x, geom.center_y + 24.0f * s, big_glow_r, 2.2f,
                         0.055f, 0.165f, 0.255f, 0.58f, 1.0f, win_w, win_h);
     draw_ui_radial_glow(geom.center_x, geom.center_y, 145.0f * s, 2.6f,
-                        0.04f, 0.55f, 0.85f, open_hover ? 0.28f : 0.17f, 1.0f, win_w, win_h);
+                        0.04f, 0.55f, 0.85f, 0.17f, 1.0f, win_w, win_h);
 
-    // 2. Concentric cinema-scope play emblem
-    draw_ui_ring(geom.center_x, geom.center_y, geom.outer_ring_r, 1.5f * s,
-                 open_hover ? 0.10f : 0.22f, open_hover ? 0.72f : 0.36f, open_hover ? 0.98f : 0.50f,
-                 open_hover ? 0.90f : 0.65f, 1.0f, win_w, win_h);
-    draw_ui_ring(geom.center_x, geom.center_y, geom.inner_ring_r, 1.2f * s,
-                 0.16f, 0.34f, 0.50f, open_hover ? 0.75f : 0.50f, 1.0f, win_w, win_h);
-
-    // 4 cardinal cinema-scope tick marks
-    float tick_len = 10.0f * s;
-    float tick_th = 1.6f * s;
-    float tr = open_hover ? 0.12f : 0.28f;
-    float tg = open_hover ? 0.75f : 0.46f;
-    float tb = open_hover ? 1.00f : 0.62f;
-    float ta = open_hover ? 0.95f : 0.65f;
-    // Top / Bottom
-    draw_ui_rect(geom.center_x - tick_th * 0.5f, geom.center_y - geom.outer_ring_r - 1.0f, tick_th, tick_len, tr, tg, tb, ta, 1.0f, win_w, win_h);
-    draw_ui_rect(geom.center_x - tick_th * 0.5f, geom.center_y + geom.outer_ring_r - tick_len + 1.0f, tick_th, tick_len, tr, tg, tb, ta, 1.0f, win_w, win_h);
-    // Left / Right
-    draw_ui_rect(geom.center_x - geom.outer_ring_r - 1.0f, geom.center_y - tick_th * 0.5f, tick_len, tick_th, tr, tg, tb, ta, 1.0f, win_w, win_h);
-    draw_ui_rect(geom.center_x + geom.outer_ring_r - tick_len + 1.0f, geom.center_y - tick_th * 0.5f, tick_len, tick_th, tr, tg, tb, ta, 1.0f, win_w, win_h);
-
-    // Play glyph at center
-    float play_icon_sz = (open_hover ? 48.0f : 44.0f) * s;
+    // 2. Center decorative play glyph (non-interactive; concentric rings removed)
+    float play_icon_sz = 44.0f * s;
     float icon_x = std::round(geom.center_x + (2.0f * s) - (72.0f / 128.0f) * play_icon_sz);
     float icon_y = std::round(geom.center_y - play_icon_sz * 0.5f);
     draw_ui_icon(tex_icon_play, icon_x, icon_y, play_icon_sz, play_icon_sz,
-                 0.09f, 0.78f, 1.0f, open_hover ? 1.0f : 0.92f, 1.0f, win_w, win_h);
+                 0.09f, 0.78f, 1.0f, 0.92f, 1.0f, win_w, win_h);
 
     // 3. Hero Title ("VMP" with refined letter spacing) & Subtitle
     float title_sz = 38.0f * s;

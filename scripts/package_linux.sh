@@ -4,8 +4,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-VERSION="v0.0.5-beta"
-DEB_VERSION="0.0.5~beta"
+VERSION="v0.1.0-beta"
+DEB_VERSION="0.1.0~beta"
 ARCH="x86_64"
 DEB_ARCH="amd64"
 

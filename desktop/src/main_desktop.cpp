@@ -2173,7 +2173,7 @@ int main(int argc, char** argv) {
 
             auto execute_welcome_action_fn = [&](int action) {
                 if (action == 1) {
-                    // Open File button or center play emblem
+                    // Open File button
                     std::string file = open_file_dialog_fn();
                     last_welcome_frame_time = std::chrono::high_resolution_clock::now();
                     mouse_left_prev = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
@@ -2231,13 +2231,22 @@ int main(int argc, char** argv) {
                             }
                         } else {
                             welcome_pending_action = 0;
-                            // Double-click on background area toggles fullscreen
-                            double click_delta_ms = std::chrono::duration<double, std::milli>(now - last_video_click_time).count();
-                            if (click_delta_ms > 40.0 && click_delta_ms < 350.0) {
-                                toggle_fullscreen_fn(window);
+                            auto wgeom = ShaderRenderer::get_welcome_geometry(width, height, is_fullscreen);
+                            float dx = static_cast<float>(mx) - wgeom.center_x;
+                            float dy = static_cast<float>(my) - wgeom.center_y;
+                            float icon_r = 28.0f * wgeom.scale;
+                            if (dx * dx + dy * dy <= icon_r * icon_r) {
+                                // Center play icon is strictly non-interactive (ignore single & double click)
                                 last_video_click_time = std::chrono::high_resolution_clock::time_point{};
                             } else {
-                                last_video_click_time = now;
+                                // Double-click on background area toggles fullscreen
+                                double click_delta_ms = std::chrono::duration<double, std::milli>(now - last_video_click_time).count();
+                                if (click_delta_ms > 40.0 && click_delta_ms < 350.0) {
+                                    toggle_fullscreen_fn(window);
+                                    last_video_click_time = std::chrono::high_resolution_clock::time_point{};
+                                } else {
+                                    last_video_click_time = now;
+                                }
                             }
                         }
                     }

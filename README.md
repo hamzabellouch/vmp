@@ -26,20 +26,20 @@ Download pre-built desktop packages directly from [GitHub Releases](https://gith
 
 ### Linux Packages
 
-* **Debian / Ubuntu Installer (`.deb`):** `VMP-v0.0.5-beta-Linux-x86_64.deb` — Recommended for Debian, Ubuntu, Kali Linux, Linux Mint, and Pop!_OS. Installs system-wide with menu integration and automatic dependency resolution.
+* **Debian / Ubuntu Installer (`.deb`):** `VMP-v0.1.0-beta-Linux-x86_64.deb` — Recommended for Debian, Ubuntu, Kali Linux, Linux Mint, and Pop!_OS. Installs system-wide with menu integration and automatic dependency resolution.
   ```bash
   # Install
-  sudo apt install ./VMP-v0.0.5-beta-Linux-x86_64.deb
+  sudo apt install ./VMP-v0.1.0-beta-Linux-x86_64.deb
 
   # Uninstall
   sudo apt remove vmp
   ```
 
-* **Universal Archive (`.tar.gz`):** `VMP-v0.0.5-beta-Linux-x86_64.tar.gz` — Works on all Linux distributions (including Fedora, Arch Linux, and openSUSE). Contains the prebuilt `VMP` binary, icons, `.desktop` entry, and `install.sh`.
+* **Universal Archive (`.tar.gz`):** `VMP-v0.1.0-beta-Linux-x86_64.tar.gz` — Works on all Linux distributions (including Fedora, Arch Linux, and openSUSE). Contains the prebuilt `VMP` binary, icons, `.desktop` entry, and `install.sh`.
   ```bash
   # Extract and install into ~/.local/bin with menu and desktop shortcuts
-  tar -xzf VMP-v0.0.5-beta-Linux-x86_64.tar.gz
-  cd VMP-v0.0.5-beta-Linux-x86_64
+  tar -xzf VMP-v0.1.0-beta-Linux-x86_64.tar.gz
+  cd VMP-v0.1.0-beta-Linux-x86_64
   chmod +x install.sh
   ./install.sh
   ```
@@ -49,26 +49,26 @@ Download pre-built desktop packages directly from [GitHub Releases](https://gith
   > * **Arch Linux / Manjaro / EndeavourOS:** `sudo pacman -S --needed ffmpeg sdl2 glfw-x11 mesa freetype2 fribidi libva dbus`
   > * **openSUSE:** `sudo zypper install libavcodec60 libavformat60 libavutil58 libswscale7 libswresample4 libSDL2-2_0-0 libglfw3 Mesa-libGL1 libfreetype6 libfribidi0 libva2 libdbus-1-3`
 
-* **Portable Single-File (`.AppImage`):** `VMP-v0.0.5-beta-Linux-x86_64.AppImage` — Bundles core media libraries (`FFmpeg`, `SDL2`, `GLFW`, `FreeType`, `FriBidi`, etc.) so it runs directly on any Linux distribution without installation.
+* **Portable Single-File (`.AppImage`):** `VMP-v0.1.0-beta-Linux-x86_64.AppImage` — Bundles core media libraries (`FFmpeg`, `SDL2`, `GLFW`, `FreeType`, `FriBidi`, etc.) so it runs directly on any Linux distribution without installation.
   ```bash
-  chmod +x VMP-v0.0.5-beta-Linux-x86_64.AppImage
-  ./VMP-v0.0.5-beta-Linux-x86_64.AppImage
+  chmod +x VMP-v0.1.0-beta-Linux-x86_64.AppImage
+  ./VMP-v0.1.0-beta-Linux-x86_64.AppImage
   ```
-  > If FUSE is unavailable (for example, inside containers or minimal distros), run with `./VMP-v0.0.5-beta-Linux-x86_64.AppImage --appimage-extract-and-run`.
+  > If FUSE is unavailable (for example, inside containers or minimal distros), run with `./VMP-v0.1.0-beta-Linux-x86_64.AppImage --appimage-extract-and-run`.
 
 ### Windows Packages
 
 Both Windows executables are statically linked with zero external DLLs required:
 
-* **Installer (`.exe`):** `VMP-v0.0.5-beta-Windows-Setup.exe` — Standard setup wizard. Installs to `Program Files\VMP`, creates Start Menu and optional Desktop shortcuts, adds an uninstaller, and optionally registers video file associations (`.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`, `.flv`, `.m4v`, `.ts`, `.wmv`, `.ogv`).
+* **Installer (`.exe`):** `VMP-v0.1.0-beta-Windows-Setup.exe` — Standard setup wizard. Installs to `Program Files\VMP`, creates Start Menu and optional Desktop shortcuts, adds an uninstaller, and optionally registers video file associations (`.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`, `.flv`, `.m4v`, `.ts`, `.wmv`, `.ogv`).
   ```powershell
-  .\VMP-v0.0.5-beta-Windows-Setup.exe
+  .\VMP-v0.1.0-beta-Windows-Setup.exe
   ```
   To uninstall, use **Settings → Apps → Installed apps → VMP**.
 
-* **Portable (`.exe`):** `VMP-v0.0.5-beta-Windows-Portable.exe` — Single standalone executable ready to run immediately without installation or extraction.
+* **Portable (`.exe`):** `VMP-v0.1.0-beta-Windows-Portable.exe` — Single standalone executable ready to run immediately without installation or extraction.
   ```powershell
-  .\VMP-v0.0.5-beta-Windows-Portable.exe
+  .\VMP-v0.1.0-beta-Windows-Portable.exe
   ```
   > Because beta builds are not code-signed, Windows SmartScreen may show a warning on first launch — click **More info → Run anyway** if you trust the download from GitHub Releases.
 
@@ -76,11 +76,11 @@ Both Windows executables are statically linked with zero external DLLs required:
 
 macOS packages target Apple Silicon (`arm64`, macOS 11+):
 
-* **Disk Image (`.dmg`):** `VMP-v0.0.5-beta-macOS-arm64.dmg` — Open the `.dmg` and drag `VMP.app` into `/Applications`.
-* **Portable Archive (`.zip`):** `VMP-v0.0.5-beta-macOS-Portable.zip` — Extract the archive and run `VMP.app` directly with portable mode enabled (`config.ini` inside the bundle).
+* **Disk Image (`.dmg`):** `VMP-v0.1.0-beta-macOS-arm64.dmg` — Open the `.dmg` and drag `VMP.app` into `/Applications`.
+* **Portable Archive (`.zip`):** `VMP-v0.1.0-beta-macOS-Portable.zip` — Extract the archive and run `VMP.app` directly with portable mode enabled (`config.ini` inside the bundle).
   ```bash
-  unzip VMP-v0.0.5-beta-macOS-Portable.zip
-  open VMP-v0.0.5-beta-macOS-Portable/VMP.app
+  unzip VMP-v0.1.0-beta-macOS-Portable.zip
+  open VMP-v0.1.0-beta-macOS-Portable/VMP.app
   ```
   > Install runtime libraries via Homebrew if not already present: `brew install ffmpeg sdl2 glfw freetype fribidi`.
   > If macOS Gatekeeper blocks the unsigned beta app, remove the quarantine attribute once:
@@ -288,9 +288,9 @@ chmod +x scripts/package_linux.sh
 ./scripts/package_linux.sh
 ```
 Outputs in `dist/`:
-* `VMP-v0.0.5-beta-Linux-x86_64.deb`
-* `VMP-v0.0.5-beta-Linux-x86_64.tar.gz`
-* `VMP-v0.0.5-beta-Linux-x86_64.AppImage`
+* `VMP-v0.1.0-beta-Linux-x86_64.deb`
+* `VMP-v0.1.0-beta-Linux-x86_64.tar.gz`
+* `VMP-v0.1.0-beta-Linux-x86_64.AppImage`
 
 #### Windows
 
@@ -309,7 +309,7 @@ To build the Inno Setup installer:
 ```powershell
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" scripts\vmp_setup.iss
 ```
-Outputs: `dist\VMP-v0.0.5-beta-Windows-Setup.exe`.
+Outputs: `dist\VMP-v0.1.0-beta-Windows-Setup.exe`.
 
 #### macOS
 
@@ -325,8 +325,8 @@ chmod +x scripts/package_macos.sh
 ./scripts/package_macos.sh
 ```
 Outputs in `dist/`:
-* `VMP-v0.0.5-beta-macOS-arm64.dmg`
-* `VMP-v0.0.5-beta-macOS-Portable.zip`
+* `VMP-v0.1.0-beta-macOS-arm64.dmg`
+* `VMP-v0.1.0-beta-macOS-Portable.zip`
 
 ### Installing, Updating & Uninstalling from Source
 
