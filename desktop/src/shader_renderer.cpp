@@ -1713,7 +1713,8 @@ int ShaderRenderer::hit_test_welcome_screen(int win_w, int win_h, double mx, dou
     return 0;
 }
 
-void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen, const std::string& hw_label) {
+void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x, double mouse_y, bool is_fullscreen, const std::string& hw_label, float dock_pill_pos, float dock_hover_boost) {
+    (void)hw_label;
     if (win_w <= 0 || win_h <= 0) return;
     glViewport(0, 0, win_w, win_h);
     // Deep midnight obsidian canvas (#060A11)
@@ -1725,8 +1726,6 @@ void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x,
 
     int hover_hit = hit_test_welcome_screen(win_w, win_h, mouse_x, mouse_y, is_fullscreen);
     bool open_hover = (hover_hit == 1);
-    bool folder_hover = (hover_hit == 2);
-    bool videos_hover = (hover_hit == 3);
 
     // 1. Cinematic ambient radial spotlight behind center hero
     float big_glow_r = std::min(static_cast<float>(win_w), static_cast<float>(win_h)) * 0.68f;
@@ -1787,117 +1786,138 @@ void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x,
     draw_ui_text(subtitle, geom.center_x - sub_w * 0.5f, ty + title_sz + 18.0f * s,
                  sub_sz, 0.55f, 0.62f, 0.72f, 0.92f, 1.0f, win_w, win_h);
 
-    // 4. Floating 3-Action Capsule Dock
+    // 4. Floating 3-Action Capsule Dock (no dividers, animated sliding halo)
+    auto lerp_f = [](float a, float b, float t) -> float { return a + (b - a) * t; };
+    float pill_pos = std::clamp(dock_pill_pos, 0.0f, 2.0f);
+    float hover_boost = std::clamp(dock_hover_boost, 0.0f, 1.0f);
+
+    float bx[3] = { geom.btn_open_x, geom.btn_folder_x, geom.btn_videos_x };
+    float bw[3] = { geom.btn_open_w, geom.btn_folder_w, geom.btn_videos_w };
+    int seg = (pill_pos < 1.0f) ? 0 : 1;
+    float frac = pill_pos - static_cast<float>(seg);
+    float pill_x = lerp_f(bx[seg], bx[seg + 1], frac);
+    float pill_w = lerp_f(bw[seg], bw[seg + 1], frac);
+    float pill_y = geom.btn_y;
+    float pill_h = geom.btn_h;
+
+    float dock_bg_r = 0.055f, dock_bg_g = 0.086f, dock_bg_b = 0.141f;
+    float pill_bg_r = lerp_f(0.065f, 0.090f, hover_boost);
+    float pill_bg_g = lerp_f(0.165f, 0.240f, hover_boost);
+    float pill_bg_b = lerp_f(0.265f, 0.370f, hover_boost);
+
+    // Subtle ambient cyan glow beneath the capsule following the sliding halo
+    draw_ui_radial_glow(pill_x + pill_w * 0.5f, pill_y + pill_h * 0.5f, pill_w * 0.85f, 2.5f,
+                        0.05f, 0.62f, 0.96f, 0.11f + 0.08f * hover_boost, 1.0f, win_w, win_h);
+
     float dock_r = geom.dock_h * 0.5f;
     draw_ui_rounded_rect(geom.dock_x - 1.0f, geom.dock_y - 1.0f, geom.dock_w + 2.0f, geom.dock_h + 2.0f,
                          dock_r + 1.0f, 0.14f, 0.22f, 0.32f, 0.85f, 1.0f, win_w, win_h);
     draw_ui_rounded_rect(geom.dock_x, geom.dock_y, geom.dock_w, geom.dock_h,
-                         dock_r, 0.055f, 0.086f, 0.141f, 0.94f, 1.0f, win_w, win_h);
+                         dock_r, dock_bg_r, dock_bg_g, dock_bg_b, 0.94f, 1.0f, win_w, win_h);
 
     float btn_r = geom.btn_h * 0.5f;
     float btn_font = 13.5f * s;
 
-    // Divider 1 & Divider 2
-    float div_h = 22.0f * s;
-    float div_y = geom.dock_y + (geom.dock_h - div_h) * 0.5f;
-    float div1_x = geom.btn_open_x + geom.btn_open_w + (geom.btn_folder_x - (geom.btn_open_x + geom.btn_open_w)) * 0.5f;
-    float div2_x = geom.btn_folder_x + geom.btn_folder_w + (geom.btn_videos_x - (geom.btn_folder_x + geom.btn_folder_w)) * 0.5f;
-    draw_ui_rect(div1_x, div_y, 1.0f, div_h, 0.16f, 0.25f, 0.36f, 0.85f, 1.0f, win_w, win_h);
-    draw_ui_rect(div2_x, div_y, 1.0f, div_h, 0.16f, 0.25f, 0.36f, 0.85f, 1.0f, win_w, win_h);
+    // Animated sliding cyan halo & pill highlight
+    draw_ui_rounded_rect(pill_x - 3.5f * s, pill_y - 3.5f * s, pill_w + 7.0f * s, pill_h + 7.0f * s,
+                         btn_r + 3.5f * s, 0.05f, 0.68f, 0.98f, 0.08f + 0.07f * hover_boost, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(pill_x - 2.0f * s, pill_y - 2.0f * s, pill_w + 4.0f * s, pill_h + 4.0f * s,
+                         btn_r + 2.0f * s, 0.05f, 0.72f, 1.00f, 0.14f + 0.10f * hover_boost, 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(pill_x - 1.0f, pill_y - 1.0f, pill_w + 2.0f, pill_h + 2.0f,
+                         btn_r + 1.0f, 0.05f, lerp_f(0.45f, 0.76f, hover_boost), lerp_f(0.70f, 1.00f, hover_boost),
+                         lerp_f(0.58f, 0.92f, hover_boost), 1.0f, win_w, win_h);
+    draw_ui_rounded_rect(pill_x, pill_y, pill_w, pill_h,
+                         btn_r, pill_bg_r, pill_bg_g, pill_bg_b, 0.98f, 1.0f, win_w, win_h);
+
+    auto cutout_color = [&](float ix, float iw, float& out_r, float& out_g, float& out_b) {
+        float ov = (std::min(ix + iw, pill_x + pill_w) - std::max(ix, pill_x)) / std::max(iw, 1.0f);
+        float t = std::clamp(ov, 0.0f, 1.0f);
+        out_r = lerp_f(dock_bg_r, pill_bg_r, t);
+        out_g = lerp_f(dock_bg_g, pill_bg_g, t);
+        out_b = lerp_f(dock_bg_b, pill_bg_b, t);
+    };
+    auto active_weight = [&](int idx) -> float {
+        float w = std::clamp(1.0f - std::abs(pill_pos - static_cast<float>(idx)), 0.0f, 1.0f);
+        return w * w * (3.0f - 2.0f * w);
+    };
 
     // Helper: tiny crisp minimalist line icons drawn with rounded rects
     auto draw_open_file_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        float br, bg, bb;
+        cutout_color(ix, isz * 0.82f, br, bg, bb);
         draw_ui_rounded_rect(ix, iy, isz * 0.82f, isz, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
         draw_ui_rounded_rect(ix + 1.5f * s, iy + 1.5f * s, isz * 0.82f - 3.0f * s, isz - 3.0f * s, 1.0f * s,
-                             open_hover ? 0.09f : 0.065f, open_hover ? 0.24f : 0.165f, open_hover ? 0.37f : 0.265f, 1.0f, 1.0f, win_w, win_h);
+                             br, bg, bb, 1.0f, 1.0f, win_w, win_h);
         draw_ui_icon(tex_icon_play, ix + isz * 0.16f, iy + isz * 0.24f, isz * 0.52f, isz * 0.52f, cr, cg, cb, ca, 1.0f, win_w, win_h);
     };
     auto draw_folder_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        float br, bg, bb;
+        cutout_color(ix, isz, br, bg, bb);
         draw_ui_rounded_rect(ix, iy + isz * 0.10f, isz * 0.44f, isz * 0.28f, 1.5f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
         draw_ui_rounded_rect(ix, iy + isz * 0.24f, isz, isz * 0.68f, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
         draw_ui_rounded_rect(ix + 1.5f * s, iy + isz * 0.24f + 1.5f * s, isz - 3.0f * s, isz * 0.68f - 3.0f * s, 1.0f * s,
-                             folder_hover ? 0.08f : 0.055f, folder_hover ? 0.14f : 0.086f, folder_hover ? 0.22f : 0.141f, 1.0f, 1.0f, win_w, win_h);
+                             br, bg, bb, 1.0f, 1.0f, win_w, win_h);
     };
     auto draw_videos_icon = [&](float ix, float iy, float isz, float cr, float cg, float cb, float ca) {
+        float br, bg, bb;
+        cutout_color(ix, isz, br, bg, bb);
         draw_ui_rounded_rect(ix, iy + isz * 0.12f, isz, isz * 0.76f, 2.0f * s, cr, cg, cb, ca, 1.0f, win_w, win_h);
         draw_ui_rounded_rect(ix + 1.5f * s, iy + isz * 0.12f + 1.5f * s, isz - 3.0f * s, isz * 0.76f - 3.0f * s, 1.0f * s,
-                             videos_hover ? 0.08f : 0.055f, videos_hover ? 0.14f : 0.086f, videos_hover ? 0.22f : 0.141f, 1.0f, 1.0f, win_w, win_h);
+                             br, bg, bb, 1.0f, 1.0f, win_w, win_h);
         draw_ui_rect(ix + isz * 0.28f, iy + isz * 0.14f, 1.2f * s, isz * 0.72f, cr, cg, cb, ca * 0.7f, 1.0f, win_w, win_h);
         draw_ui_rect(ix + isz * 0.72f, iy + isz * 0.14f, 1.2f * s, isz * 0.72f, cr, cg, cb, ca * 0.7f, 1.0f, win_w, win_h);
         draw_ui_rect(ix + 1.5f * s, iy + isz * 0.50f, isz - 3.0f * s, 1.1f * s, cr, cg, cb, ca * 0.55f, 1.0f, win_w, win_h);
     };
 
-    // Button 1: Open File (primary cyan-tinted pill inside dock)
-    draw_ui_rounded_rect(geom.btn_open_x - 1.0f, geom.btn_y - 1.0f, geom.btn_open_w + 2.0f, geom.btn_h + 2.0f,
-                         btn_r + 1.0f, 0.05f, open_hover ? 0.76f : 0.45f, open_hover ? 1.0f : 0.70f, open_hover ? 0.90f : 0.55f, 1.0f, win_w, win_h);
-    draw_ui_rounded_rect(geom.btn_open_x, geom.btn_y, geom.btn_open_w, geom.btn_h,
-                         btn_r, open_hover ? 0.09f : 0.065f, open_hover ? 0.24f : 0.165f, open_hover ? 0.37f : 0.265f, 0.98f, 1.0f, win_w, win_h);
+    // Button 1: Open File
     {
+        float w = active_weight(0);
         std::string lbl = "Open File";
         float isz = 15.0f * s;
         float igap = 8.0f * s;
         float tw = get_text_width(lbl, btn_font);
         float start_x = geom.btn_open_x + (geom.btn_open_w - (isz * 0.85f + igap + tw)) * 0.5f;
-        draw_open_file_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, 0.12f, 0.78f, 1.0f, 1.0f);
+        draw_open_file_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz,
+                            lerp_f(0.72f, 0.12f, w), lerp_f(0.78f, 0.78f, w), lerp_f(0.88f, 1.00f, w), lerp_f(0.95f, 1.00f, w));
         draw_ui_text(lbl, start_x + isz * 0.85f + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
-                     btn_font, 0.16f, 0.82f, 1.0f, 1.0f, 1.0f, win_w, win_h);
+                     btn_font, lerp_f(0.82f, 0.16f, w), lerp_f(0.86f, 0.82f, w), lerp_f(0.92f, 1.00f, w),
+                     lerp_f(0.96f, 1.00f, w), 1.0f, win_w, win_h);
     }
 
     // Button 2: Select Folder
-    if (folder_hover) {
-        draw_ui_rounded_rect(geom.btn_folder_x, geom.btn_y, geom.btn_folder_w, geom.btn_h,
-                             btn_r, 0.085f, 0.145f, 0.23f, 0.92f, 1.0f, win_w, win_h);
-    }
     {
+        float w = active_weight(1);
         std::string lbl = "Select Folder";
         float isz = 15.0f * s;
         float igap = 8.0f * s;
         float tw = get_text_width(lbl, btn_font);
         float start_x = geom.btn_folder_x + (geom.btn_folder_w - (isz + igap + tw)) * 0.5f;
-        float cr = folder_hover ? 0.16f : 0.72f;
-        float cg = folder_hover ? 0.80f : 0.78f;
-        float cb = folder_hover ? 1.00f : 0.88f;
-        draw_folder_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, cr, cg, cb, 0.95f);
+        draw_folder_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz,
+                         lerp_f(0.72f, 0.12f, w), lerp_f(0.78f, 0.78f, w), lerp_f(0.88f, 1.00f, w), lerp_f(0.95f, 1.00f, w));
         draw_ui_text(lbl, start_x + isz + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
-                     btn_font, folder_hover ? 0.95f : 0.82f, folder_hover ? 0.98f : 0.86f, folder_hover ? 1.0f : 0.92f, 0.96f, 1.0f, win_w, win_h);
+                     btn_font, lerp_f(0.82f, 0.16f, w), lerp_f(0.86f, 0.82f, w), lerp_f(0.92f, 1.00f, w),
+                     lerp_f(0.96f, 1.00f, w), 1.0f, win_w, win_h);
     }
 
     // Button 3: Show Videos
-    if (videos_hover) {
-        draw_ui_rounded_rect(geom.btn_videos_x, geom.btn_y, geom.btn_videos_w, geom.btn_h,
-                             btn_r, 0.085f, 0.145f, 0.23f, 0.92f, 1.0f, win_w, win_h);
-    }
     {
+        float w = active_weight(2);
         std::string lbl = "Show Videos";
         float isz = 15.0f * s;
         float igap = 8.0f * s;
         float tw = get_text_width(lbl, btn_font);
         float start_x = geom.btn_videos_x + (geom.btn_videos_w - (isz + igap + tw)) * 0.5f;
-        float cr = videos_hover ? 0.16f : 0.72f;
-        float cg = videos_hover ? 0.80f : 0.78f;
-        float cb = videos_hover ? 1.00f : 0.88f;
-        draw_videos_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz, cr, cg, cb, 0.95f);
+        draw_videos_icon(start_x, geom.btn_y + (geom.btn_h - isz) * 0.5f, isz,
+                         lerp_f(0.72f, 0.12f, w), lerp_f(0.78f, 0.78f, w), lerp_f(0.88f, 1.00f, w), lerp_f(0.95f, 1.00f, w));
         draw_ui_text(lbl, start_x + isz + igap, geom.btn_y + (geom.btn_h - btn_font) * 0.5f + 0.5f * s,
-                     btn_font, videos_hover ? 0.95f : 0.82f, videos_hover ? 0.98f : 0.86f, videos_hover ? 1.0f : 0.92f, 0.96f, 1.0f, win_w, win_h);
+                     btn_font, lerp_f(0.82f, 0.16f, w), lerp_f(0.86f, 0.82f, w), lerp_f(0.92f, 1.00f, w),
+                     lerp_f(0.96f, 1.00f, w), 1.0f, win_w, win_h);
     }
 
-    // 5. Whisper-quiet bottom status line
+    // 5. Whisper-quiet bottom status line (keyboard hints only)
     float status_sz = 12.0f * s;
     float status_y = static_cast<float>(win_h) - 24.0f * s;
     float pad_x = 20.0f * s;
-
-    std::string left_status = hw_label;
-    if (left_status.empty()) {
-#ifdef _WIN32
-        left_status = "HW Ready • Direct3D11";
-#elif defined(__APPLE__)
-        left_status = "HW Ready • VideoToolbox";
-#else
-        left_status = "HW Ready • VA-API";
-#endif
-    }
-    draw_ui_circle(pad_x + 3.5f * s, status_y + status_sz * 0.5f, 3.5f * s, 0.13f, 0.77f, 0.37f, 0.95f, 1.0f, win_w, win_h);
-    draw_ui_text(left_status, pad_x + 14.0f * s, status_y, status_sz, 0.50f, 0.58f, 0.69f, 0.88f, 1.0f, win_w, win_h);
 
     std::string right_hints = "Space Play  •  F Fullscreen  •  Shift+H HW/CPU";
     float right_w = get_text_width(right_hints, status_sz);

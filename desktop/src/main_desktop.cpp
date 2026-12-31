@@ -6,6 +6,7 @@
 #include <sstream>
 #include <unordered_set>
 #include <algorithm>
+#include <cmath>
 #include <climits>
 #include <cstdlib>
 
@@ -615,6 +616,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
 #ifdef __APPLE__
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
@@ -638,15 +640,17 @@ int main(int argc, char** argv) {
     }
 
 #ifdef _WIN32
-    if (HWND win32_hwnd = glfwGetWin32Window(window)) {
+    auto apply_win32_dark_titlebar = [](HWND hwnd) {
+        if (!hwnd) return;
         BOOL dark_mode = TRUE;
-        DwmSetWindowAttribute(win32_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
-        DwmSetWindowAttribute(win32_hwnd, 19 /* legacy dark mode attr */, &dark_mode, sizeof(dark_mode));
+        DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
+        DwmSetWindowAttribute(hwnd, 19 /* legacy dark mode attr */, &dark_mode, sizeof(dark_mode));
         COLORREF caption_color = RGB(26, 33, 45); // #1A212D Midnight Navy matching Menu Bar
-        DwmSetWindowAttribute(win32_hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption_color, sizeof(caption_color));
+        DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption_color, sizeof(caption_color));
         COLORREF title_text_color = RGB(226, 232, 240); // #E2E8F0 Clean Silver White
-        DwmSetWindowAttribute(win32_hwnd, 36 /* DWMWA_TEXT_COLOR */, &title_text_color, sizeof(title_text_color));
-    }
+        DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &title_text_color, sizeof(title_text_color));
+    };
+    apply_win32_dark_titlebar(glfwGetWin32Window(window));
 #endif
 
     // Set Window Icon with multiple resolutions (128, 64, 48, 32, 16)
@@ -779,10 +783,101 @@ int main(int argc, char** argv) {
         return best ? best : glfwGetPrimaryMonitor();
     };
 
+    int width = 1024, height = 576;
+    double mx = 0.0, my = 0.0;
+#ifdef _WIN32
+    WINDOWPLACEMENT win32_saved_placement{};
+    RECT win32_saved_rect{};
+    LONG_PTR win32_saved_style = 0;
+    LONG_PTR win32_saved_ex_style = 0;
+    bool win32_was_maximized = false;
+    bool win32_has_saved_state = false;
+#endif
+
     auto toggle_fullscreen_fn = [&](GLFWwindow* win) {
         active_menu_idx = -1;
         context_menu_active = false;
         context_submenu_idx = -1;
+#ifdef _WIN32
+        HWND hwnd = glfwGetWin32Window(win);
+        if (hwnd) {
+            if (!is_fullscreen) {
+                win32_saved_placement = {};
+                win32_saved_placement.length = sizeof(WINDOWPLACEMENT);
+                GetWindowPlacement(hwnd, &win32_saved_placement);
+                GetWindowRect(hwnd, &win32_saved_rect);
+                win32_was_maximized = (IsZoomed(hwnd) != FALSE);
+                if (win32_was_maximized) {
+                    win32_saved_placement.showCmd = SW_SHOWMAXIMIZED;
+                } else {
+                    glfwGetWindowPos(win, &windowed_x, &windowed_y);
+                    glfwGetWindowSize(win, &windowed_w, &windowed_h);
+                    windowed_w = std::max(640, windowed_w);
+                    windowed_h = std::max(360, windowed_h);
+                }
+                win32_saved_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                win32_saved_ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                win32_has_saved_state = true;
+
+                HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(MONITORINFO);
+                if (GetMonitorInfoW(hmon, &mi)) {
+                    // Use DWM-friendly borderless fullscreen to avoid exclusive mode-switch / OpenGL flicker
+                    BOOL disable_trans = TRUE;
+                    DwmSetWindowAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &disable_trans, sizeof(disable_trans));
+                    DWORD corner_pref = 1 /* DWMWCP_DONOTROUND */;
+                    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner_pref, sizeof(corner_pref));
+
+                    LONG_PTR fs_style = (win32_saved_style & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_MAXIMIZE)) | WS_POPUP | WS_VISIBLE;
+                    LONG_PTR fs_ex_style = win32_saved_ex_style & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_TOPMOST);
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, fs_style);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, fs_ex_style);
+
+                    int mw = mi.rcMonitor.right - mi.rcMonitor.left;
+                    int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                    SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mw, mh,
+                                 SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+
+                    disable_trans = FALSE;
+                    DwmSetWindowAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &disable_trans, sizeof(disable_trans));
+                    is_fullscreen = true;
+                    std::cout << "\n[VMP Engine] Fullscreen Mode: ENABLED (" << mw << "x" << mh << ", Borderless)" << std::endl;
+                }
+            } else {
+                if (win32_has_saved_state) {
+                    BOOL disable_trans = TRUE;
+                    DwmSetWindowAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &disable_trans, sizeof(disable_trans));
+                    DWORD corner_pref = 0 /* DWMWCP_DEFAULT */;
+                    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner_pref, sizeof(corner_pref));
+
+                    LONG_PTR restore_style = (win32_saved_style & ~WS_MAXIMIZE) | WS_VISIBLE;
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, restore_style);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, win32_saved_ex_style);
+                    apply_win32_dark_titlebar(hwnd);
+
+                    if (win32_was_maximized && win32_saved_placement.length == sizeof(WINDOWPLACEMENT)) {
+                        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOCOPYBITS);
+                        win32_saved_placement.showCmd = SW_SHOWMAXIMIZED;
+                        SetWindowPlacement(hwnd, &win32_saved_placement);
+                    } else {
+                        int rw = std::max(320L, win32_saved_rect.right - win32_saved_rect.left);
+                        int rh = std::max(180L, win32_saved_rect.bottom - win32_saved_rect.top);
+                        SetWindowPos(hwnd, HWND_NOTOPMOST, win32_saved_rect.left, win32_saved_rect.top, rw, rh,
+                                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+                    }
+
+                    disable_trans = FALSE;
+                    DwmSetWindowAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &disable_trans, sizeof(disable_trans));
+                } else {
+                    glfwSetWindowMonitor(win, NULL, windowed_x, windowed_y, windowed_w, windowed_h, 0);
+                }
+                is_fullscreen = false;
+                std::cout << "\n[VMP Engine] Fullscreen Mode: DISABLED (Windowed)" << std::endl;
+            }
+        }
+#else
         if (!is_fullscreen) {
             glfwGetWindowPos(win, &windowed_x, &windowed_y);
             glfwGetWindowSize(win, &windowed_w, &windowed_h);
@@ -803,10 +898,24 @@ int main(int argc, char** argv) {
             is_fullscreen = false;
             std::cout << "\n[VMP Engine] Fullscreen Mode: DISABLED (Windowed)" << std::endl;
         }
+#endif
         int fb_w = 0, fb_h = 0;
         glfwGetFramebufferSize(win, &fb_w, &fb_h);
         if (fb_w > 0 && fb_h > 0) {
+            width = fb_w;
+            height = fb_h;
             glViewport(0, 0, fb_w, fb_h);
+            int cur_win_w = 0, cur_win_h = 0;
+            glfwGetWindowSize(win, &cur_win_w, &cur_win_h);
+            double raw_mx = 0.0, raw_my = 0.0;
+            glfwGetCursorPos(win, &raw_mx, &raw_my);
+            if (cur_win_w > 0 && cur_win_h > 0) {
+                mx = raw_mx * (static_cast<double>(fb_w) / cur_win_w);
+                my = raw_my * (static_cast<double>(fb_h) / cur_win_h);
+            } else {
+                mx = raw_mx;
+                my = raw_my;
+            }
         }
     };
 
@@ -1080,6 +1189,13 @@ int main(int argc, char** argv) {
         PLAYING
     };
     AppState app_state = AppState::WELCOME;
+    int welcome_selected_idx = 0; // 0: Open File, 1: Select Folder, 2: Show Videos
+    float welcome_pill_pos = 0.0f;
+    float welcome_hover_boost = 0.0f;
+    int welcome_pending_action = 0; // 0: none, 1: Open File, 2: Select Folder, 3: Show Videos
+    auto welcome_pending_start_time = std::chrono::high_resolution_clock::time_point{};
+    auto last_welcome_frame_time = std::chrono::high_resolution_clock::time_point{};
+    bool welcome_anim_initialized = false;
     std::string current_folder_path = "";
     std::vector<FolderMediaItem> folder_media_items;
     float gallery_scroll_y = 0.0f;
@@ -1540,7 +1656,6 @@ int main(int argc, char** argv) {
 
     while (!glfwWindowShouldClose(window)) {
         mpris.update();
-        int width, height;
         glfwGetFramebufferSize(window, &width, &height);
         if (width > 0 && height > 0) {
             glViewport(0, 0, width, height);
@@ -1548,7 +1663,8 @@ int main(int argc, char** argv) {
         auto now = std::chrono::high_resolution_clock::now();
 
         // Cursor coordinates
-        double mx = 0, my = 0;
+        mx = 0.0;
+        my = 0.0;
         glfwGetCursorPos(window, &mx, &my);
         int win_w = 0, win_h = 0;
         glfwGetWindowSize(window, &win_w, &win_h);
@@ -1911,11 +2027,12 @@ int main(int argc, char** argv) {
         bool is_typing_active = show_network_dialog || (show_playlist_panel && playlist_search_focused);
 
         // Global Fullscreen Toggle Key Handler (F, F11, Alt+Enter)
-        bool f_key_pressed = !is_typing_active && (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || 
+        bool f_key_pressed = !show_about_dialog && !is_typing_active && (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || 
                               glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS ||
                               ((glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS) && glfwGetKey(window, GLFW_KEY_ENTER) == GLFW_PRESS));
         if (f_key_pressed && !f_pressed_prev) {
             toggle_fullscreen_fn(window);
+            last_user_activity = now;
             f_pressed_prev = true;
         } else if (!f_key_pressed) {
             f_pressed_prev = false;
@@ -2046,45 +2163,74 @@ int main(int argc, char** argv) {
 
         // Handle Welcome Screen
         if (app_state == AppState::WELCOME) {
+            float welcome_dt = 0.016f;
+            if (welcome_anim_initialized) {
+                welcome_dt = static_cast<float>(std::chrono::duration<double>(now - last_welcome_frame_time).count());
+                welcome_dt = std::clamp(welcome_dt, 0.001f, 0.05f);
+            }
+            last_welcome_frame_time = now;
+            welcome_anim_initialized = true;
+
+            auto execute_welcome_action_fn = [&](int action) {
+                if (action == 1) {
+                    // Open File button or center play emblem
+                    std::string file = open_file_dialog_fn();
+                    last_welcome_frame_time = std::chrono::high_resolution_clock::now();
+                    mouse_left_prev = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+                    if (!file.empty()) {
+                        submit_network_url_fn(file);
+                    }
+                } else if (action == 2) {
+                    // Select Folder
+                    std::string dir = open_folder_dialog_fn();
+                    last_welcome_frame_time = std::chrono::high_resolution_clock::now();
+                    mouse_left_prev = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS);
+                    if (!dir.empty()) {
+                        if (scan_folder_fn(dir)) {
+                            gallery_scroll_y = 0.0f;
+                            gallery_target_scroll_y = 0.0f;
+                            gallery_is_dragging_scrollbar = false;
+                            app_state = AppState::FOLDER_GALLERY;
+                        }
+                    }
+                } else if (action == 3) {
+                    // Show Videos
+                    if (!folder_media_items.empty() && current_folder_path == "ALL_VIDEOS") {
+                        gallery_scroll_y = 0.0f;
+                        gallery_target_scroll_y = 0.0f;
+                        gallery_is_dragging_scrollbar = false;
+                        app_state = AppState::FOLDER_GALLERY;
+                    } else if (scan_all_system_videos_fn()) {
+                        gallery_scroll_y = 0.0f;
+                        gallery_target_scroll_y = 0.0f;
+                        gallery_is_dragging_scrollbar = false;
+                        app_state = AppState::FOLDER_GALLERY;
+                    }
+                }
+            };
+
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
                 if (!mouse_left_prev) {
                     if (handle_dialog_clicks_fn(width, height, mx, my)) {
+                        welcome_pending_action = 0;
                         // Handled by modal dialog
                     } else if (check_vlc_menu_click_fn()) {
+                        welcome_pending_action = 0;
                         // Handled by VLC menu bar
                     } else {
                         int hit = ShaderRenderer::hit_test_welcome_screen(width, height, mx, my, is_fullscreen);
-                        if (hit == 1) {
-                            // Open File button or center play emblem
-                            std::string file = open_file_dialog_fn();
-                            if (!file.empty()) {
-                                submit_network_url_fn(file);
-                            }
-                        } else if (hit == 2) {
-                            // Select Folder
-                            std::string dir = open_folder_dialog_fn();
-                            if (!dir.empty()) {
-                                if (scan_folder_fn(dir)) {
-                                    gallery_scroll_y = 0.0f;
-                                    gallery_target_scroll_y = 0.0f;
-                                    gallery_is_dragging_scrollbar = false;
-                                    app_state = AppState::FOLDER_GALLERY;
-                                }
-                            }
-                        } else if (hit == 3) {
-                            // Show Videos
-                            if (!folder_media_items.empty() && current_folder_path == "ALL_VIDEOS") {
-                                gallery_scroll_y = 0.0f;
-                                gallery_target_scroll_y = 0.0f;
-                                gallery_is_dragging_scrollbar = false;
-                                app_state = AppState::FOLDER_GALLERY;
-                            } else if (scan_all_system_videos_fn()) {
-                                gallery_scroll_y = 0.0f;
-                                gallery_target_scroll_y = 0.0f;
-                                gallery_is_dragging_scrollbar = false;
-                                app_state = AppState::FOLDER_GALLERY;
+                        if (hit >= 1 && hit <= 3) {
+                            int clicked_idx = hit - 1;
+                            welcome_selected_idx = clicked_idx;
+                            if (std::abs(welcome_pill_pos - static_cast<float>(clicked_idx)) > 0.03f) {
+                                welcome_pending_action = hit;
+                                welcome_pending_start_time = now;
+                            } else {
+                                welcome_pending_action = 0;
+                                execute_welcome_action_fn(hit);
                             }
                         } else {
+                            welcome_pending_action = 0;
                             // Double-click on background area toggles fullscreen
                             double click_delta_ms = std::chrono::duration<double, std::milli>(now - last_video_click_time).count();
                             if (click_delta_ms > 40.0 && click_delta_ms < 350.0) {
@@ -2103,6 +2249,7 @@ int main(int argc, char** argv) {
 
             if (!show_about_dialog && !show_network_dialog && glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_RIGHT) == GLFW_PRESS) {
                 if (!mouse_right_prev) {
+                    welcome_pending_action = 0;
                     active_menu_idx = -1;
                     context_menu_active = true;
                     context_menu_x = static_cast<float>(mx);
@@ -2114,7 +2261,35 @@ int main(int argc, char** argv) {
                 mouse_right_prev = false;
             }
 
-            renderer.render_welcome_screen(width, height, mx, my, is_fullscreen);
+            if (show_about_dialog || show_network_dialog || app_state != AppState::WELCOME) {
+                welcome_pending_action = 0;
+            }
+
+            bool welcome_overlay_open = show_about_dialog || show_network_dialog || context_menu_active || active_menu_idx >= 0;
+            int dock_hover_hit = welcome_overlay_open ? 0 : ShaderRenderer::hit_test_welcome_screen(width, height, mx, my, is_fullscreen);
+            int target_dock_idx = welcome_selected_idx;
+            float target_hover_boost = 0.0f;
+            if (welcome_pending_action > 0) {
+                target_dock_idx = welcome_pending_action - 1;
+                target_hover_boost = 1.0f;
+            } else if (dock_hover_hit >= 1 && dock_hover_hit <= 3) {
+                target_dock_idx = dock_hover_hit - 1;
+                target_hover_boost = 1.0f;
+            }
+
+            float pill_step = 1.0f - std::exp(-16.0f * welcome_dt);
+            float target_pill_pos = static_cast<float>(target_dock_idx);
+            welcome_pill_pos += (target_pill_pos - welcome_pill_pos) * pill_step;
+            if (std::abs(target_pill_pos - welcome_pill_pos) < 0.002f) {
+                welcome_pill_pos = target_pill_pos;
+            }
+            float hover_step = 1.0f - std::exp(-14.0f * welcome_dt);
+            welcome_hover_boost += (target_hover_boost - welcome_hover_boost) * hover_step;
+            if (std::abs(target_hover_boost - welcome_hover_boost) < 0.002f) {
+                welcome_hover_boost = target_hover_boost;
+            }
+
+            renderer.render_welcome_screen(width, height, mx, my, is_fullscreen, "", welcome_pill_pos, welcome_hover_boost);
             if (!is_fullscreen) {
                 renderer.render_vlc_menu_bar(width, height, mx, my, active_menu_idx, 1.0f);
                 if (active_menu_idx >= 0) {
@@ -2132,9 +2307,20 @@ int main(int argc, char** argv) {
                 renderer.render_network_dialog(width, height, mx, my, network_url_input, network_input_focused, show_more_options_checked, now_sec);
             }
             glfwSwapBuffers(window);
+
+            if (welcome_pending_action > 0 && app_state == AppState::WELCOME) {
+                double pending_elapsed_ms = std::chrono::duration<double, std::milli>(now - welcome_pending_start_time).count();
+                if (pending_elapsed_ms >= 220.0) {
+                    int action_to_run = welcome_pending_action;
+                    welcome_pending_action = 0;
+                    execute_welcome_action_fn(action_to_run);
+                }
+            }
+
             glfwPollEvents();
 
-            if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
+            bool esc_now = (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS);
+            if (esc_now && !esc_pressed_prev) {
                 if (show_network_dialog) {
                     show_network_dialog = false;
                 } else if (show_about_dialog) {
@@ -2144,11 +2330,16 @@ int main(int argc, char** argv) {
                     context_submenu_idx = -1;
                 } else if (active_menu_idx >= 0) {
                     active_menu_idx = -1;
+                } else if (welcome_pending_action > 0) {
+                    welcome_pending_action = 0;
                 } else if (is_fullscreen) {
                     toggle_fullscreen_fn(window);
                 } else {
                     glfwSetWindowShouldClose(window, true);
                 }
+                esc_pressed_prev = true;
+            } else if (!esc_now) {
+                esc_pressed_prev = false;
             }
             continue;
         }
@@ -2534,15 +2725,6 @@ int main(int argc, char** argv) {
             } else if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_RELEASE) {
                 space_pressed_prev = false;
             }
-
-        // Fullscreen Controls (F or F11 key)
-        if ((glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_F11) == GLFW_PRESS) && !f_pressed_prev) {
-            toggle_fullscreen_fn(window);
-            last_user_activity = now;
-            f_pressed_prev = true;
-        } else if (glfwGetKey(window, GLFW_KEY_F) == GLFW_RELEASE && glfwGetKey(window, GLFW_KEY_F11) == GLFW_RELEASE) {
-            f_pressed_prev = false;
-        }
 
         if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS && !left_pressed_prev) {
             player.seek_relative(-5.0);

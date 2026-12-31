@@ -205,7 +205,9 @@ public:
                                             size_t options_count);
     static WelcomeGeometry get_welcome_geometry(int window_width, int window_height, bool is_fullscreen = false);
     static int hit_test_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y, bool is_fullscreen = false);
-    void render_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y, bool is_fullscreen = false, const std::string& hw_label = "");
+    void render_welcome_screen(int window_width, int window_height, double mouse_x, double mouse_y,
+                               bool is_fullscreen = false, const std::string& hw_label = "",
+                               float dock_pill_pos = 0.0f, float dock_hover_boost = 0.0f);
     static GalleryGeometry get_gallery_geometry(int window_width, int window_height, size_t item_count, float scroll_y, bool is_fullscreen = false);
     void render_folder_gallery(int window_width, int window_height, double mouse_x, double mouse_y,
                                const std::string& folder_path, const std::vector<FolderMediaItem>& items,
