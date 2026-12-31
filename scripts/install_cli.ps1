@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = "hamzabellouch/vmp"
-$CliUrl = "https://raw.githubusercontent.com/$Repo/cli-bin/windows-x64/vmp-cli.exe"
+$CliUrl = "https://raw.githubusercontent.com/$Repo/cli/windows-x64/vmp-cli.exe"
 $InstallDir = Join-Path $env:LOCALAPPDATA "VMP\bin"
 $TargetExe = Join-Path $InstallDir "vmp-cli.exe"
 $AliasCmd = Join-Path $InstallDir "vmp_cli.cmd"
@@ -29,7 +29,7 @@ if ($LocalExe) {
     Write-Host "Using local build: $LocalExe"
     Copy-Item -Path $LocalExe -Destination $TargetExe -Force
 } else {
-    Write-Host "Downloading vmp-cli.exe from $Repo (cli-bin)..."
+    Write-Host "Downloading vmp-cli.exe from $Repo (cli branch)..."
     $TempExe = Join-Path ([System.IO.Path]::GetTempPath()) ("vmp-cli-" + [Guid]::NewGuid().ToString("N") + ".exe")
     try {
         Invoke-WebRequest -Uri $CliUrl -OutFile $TempExe -Headers @{ "User-Agent" = "VMP-CLI-Installer" }

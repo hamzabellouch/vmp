@@ -9,10 +9,10 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 echo "=== Installing VMP (Video Max Player) for Linux Desktop ==="
 
 # 1. Locate prebuilt binaries (release archive) or build from source checkout
+CLI_BIN=""
 if [ -f "$SCRIPT_DIR/bin/VMP" ]; then
     echo "Detected prebuilt release package — skipping source build."
     ENGINE_BIN="$SCRIPT_DIR/bin/VMP"
-    CLI_BIN="$SCRIPT_DIR/bin/vmp-cli"
 elif [ -f "$ROOT_DIR/CMakeLists.txt" ]; then
     mkdir -p "$ROOT_DIR/build"
     cmake -B "$ROOT_DIR/build" -S "$ROOT_DIR" -DCMAKE_BUILD_TYPE=Release
@@ -67,7 +67,7 @@ chmod +x "$INSTALLED_ENGINE"
 ln -sf "$INSTALLED_ENGINE" "$HOME/.local/bin/vmp"
 ln -sf "$INSTALLED_ENGINE" "$HOME/.local/bin/vmp_engine"
 
-if [ -f "$CLI_BIN" ]; then
+if [ -n "$CLI_BIN" ] && [ -f "$CLI_BIN" ]; then
     rm -f "$HOME/.local/bin/vmp-cli" "$HOME/.local/bin/vmp_cli"
     cp -f "$CLI_BIN" "$HOME/.local/bin/vmp-cli"
     chmod +x "$HOME/.local/bin/vmp-cli"
@@ -139,7 +139,13 @@ echo "=========================================================="
 echo "✔ VMP (Video Max Player) successfully installed as Desktop App!"
 echo "✔ Applications Menu shortcut: ~/.local/share/applications/vmp.desktop"
 echo "✔ Desktop shortcut: ~/Desktop/VMP.desktop"
-echo "✔ CLI tool installed: ~/.local/bin/vmp-cli (run: vmp-cli)"
+if [ -n "$CLI_BIN" ] && [ -f "$CLI_BIN" ]; then
+    echo "✔ CLI tool installed: ~/.local/bin/vmp-cli (run: vmp-cli)"
+fi
 echo "✔ Run Desktop: $INSTALLED_ENGINE (or type VMP / vmp)"
-echo "✔ Run CLI:     ~/.local/bin/vmp-cli (or type vmp-cli)"
+if [ -n "$CLI_BIN" ] && [ -f "$CLI_BIN" ]; then
+    echo "✔ Run CLI:     ~/.local/bin/vmp-cli (or type vmp-cli)"
+else
+    echo "ℹ To install VMP CLI separately: curl -fsSL https://raw.githubusercontent.com/hamzabellouch/vmp/main/scripts/install_cli.sh | bash"
+fi
 echo "=========================================================="

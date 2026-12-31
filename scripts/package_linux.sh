@@ -31,8 +31,7 @@ rm -rf "$DIR_STD"
 mkdir -p "$DIR_STD/bin" "$DIR_STD/scripts" "$DIR_STD/assets/icons"
 
 cp -f "$ROOT_DIR/build/desktop/VMP" "$DIR_STD/bin/VMP"
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$DIR_STD/bin/vmp-cli"
-chmod +x "$DIR_STD/bin/VMP" "$DIR_STD/bin/vmp-cli"
+chmod +x "$DIR_STD/bin/VMP"
 
 if [ -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" ]; then
     cp -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" "$DIR_STD/scripts/"
@@ -75,10 +74,8 @@ mkdir -p "$DEB_ROOT/DEBIAN" \
          "$DEB_ROOT/usr/share/doc/vmp"
 
 cp -f "$ROOT_DIR/build/desktop/VMP" "$DEB_ROOT/usr/bin/VMP"
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$DEB_ROOT/usr/bin/vmp-cli"
-chmod 0755 "$DEB_ROOT/usr/bin/VMP" "$DEB_ROOT/usr/bin/vmp-cli"
+chmod 0755 "$DEB_ROOT/usr/bin/VMP"
 ln -sf VMP "$DEB_ROOT/usr/bin/vmp"
-ln -sf vmp-cli "$DEB_ROOT/usr/bin/vmp_cli"
 
 if [ -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" ]; then
     cp -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" "$DEB_ROOT/usr/share/vmp/vmp_yt_resolve.py"
@@ -122,7 +119,7 @@ Package: vmp
 Architecture: amd64
 Description: VMP (Video Max Player)
 SHLIBCTRL
-    SHLIB_OUT="$(cd "$SHLIB_DIR" && dpkg-shlibdeps -O --ignore-missing-info -e"$DEB_ROOT/usr/bin/VMP" -e"$DEB_ROOT/usr/bin/vmp-cli" 2>/dev/null || true)"
+    SHLIB_OUT="$(cd "$SHLIB_DIR" && dpkg-shlibdeps -O --ignore-missing-info -e"$DEB_ROOT/usr/bin/VMP" 2>/dev/null || true)"
     COMPUTED_DEPS="$(echo "$SHLIB_OUT" | sed -n 's/^shlibs:Depends=//p')"
     if [ -n "$COMPUTED_DEPS" ]; then
         DEB_DEPS="$COMPUTED_DEPS"
@@ -190,9 +187,6 @@ mkdir -p "$APPDIR/usr/bin/scripts" \
          "$APPDIR/usr/share/metainfo" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
          "$APPSTAGE"
-
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$APPDIR/usr/bin/vmp-cli"
-chmod 0755 "$APPDIR/usr/bin/vmp-cli"
 
 if [ -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" ]; then
     cp -f "$ROOT_DIR/desktop/scripts/vmp_yt_resolve.py" "$APPDIR/usr/bin/scripts/vmp_yt_resolve.py"

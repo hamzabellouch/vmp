@@ -27,7 +27,7 @@ You do **not** need to compile the source code yourself to use VMP. Pre-compiled
 
 #### 🐧 Linux Packages:
 * **Debian / Ubuntu Installer (`.deb`):** **`VMP-v0.0.5-beta-Linux-x86_64.deb`** — One-click installer for Debian, Ubuntu, Kali Linux, and Linux Mint with automatic desktop integration and dependency resolution.
-* **Universal Archive (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-x86_64.tar.gz`** — Works on all Linux distributions (including Fedora, Arch Linux, and openSUSE); contains prebuilt `VMP`, `vmp-cli`, application icons, and `install.sh`.
+* **Universal Archive (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-x86_64.tar.gz`** — Works on all Linux distributions (including Fedora, Arch Linux, and openSUSE); contains prebuilt `VMP`, application icons, and `install.sh`.
 * **Portable Single-File (`.AppImage`):** **`VMP-v0.0.5-beta-Linux-x86_64.AppImage`** — Single executable portable package ready to run directly on any Linux distro without installation.
 
 #### 🪟 Windows Packages:

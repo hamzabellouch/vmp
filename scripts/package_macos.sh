@@ -102,9 +102,6 @@ rm -rf "$DIR_STD"
 mkdir -p "$DIR_STD"
 
 create_app_bundle "$DIR_STD/VMP.app" "false"
-mkdir -p "$DIR_STD/bin"
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$DIR_STD/bin/vmp-cli"
-chmod +x "$DIR_STD/bin/vmp-cli"
 cp -f "$ROOT_DIR/README.md" "$DIR_STD/"
 cp -f "$ROOT_DIR/LICENSE" "$DIR_STD/"
 
@@ -135,9 +132,6 @@ rm -rf "$DIR_PORTABLE"
 mkdir -p "$DIR_PORTABLE"
 
 create_app_bundle "$DIR_PORTABLE/VMP.app" "true"
-mkdir -p "$DIR_PORTABLE/bin"
-cp -f "$ROOT_DIR/build/cli/vmp-cli" "$DIR_PORTABLE/bin/vmp-cli"
-chmod +x "$DIR_PORTABLE/bin/vmp-cli"
 cp -f "$ROOT_DIR/README.md" "$DIR_PORTABLE/"
 cp -f "$ROOT_DIR/LICENSE" "$DIR_PORTABLE/"
 

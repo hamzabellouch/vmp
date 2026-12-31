@@ -15,10 +15,10 @@ ARCH="$(uname -m)"
 
 case "${OS}" in
     Linux)
-        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli-bin/linux-x86_64/vmp-cli"
+        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli/linux-x86_64/vmp-cli"
         ;;
     Darwin)
-        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli-bin/macos-arm64/vmp-cli"
+        CLI_URL="https://raw.githubusercontent.com/${REPO}/cli/macos-arm64/vmp-cli"
         ;;
     *)
         echo "Unsupported OS: ${OS}" >&2
@@ -39,7 +39,7 @@ TMP_BIN="${TMP_DIR}/vmp-cli"
 if command -v curl >/dev/null 2>&1 && curl -fsSL -L "${CLI_URL}" -o "${TMP_BIN}"; then
     cp -f "${TMP_BIN}" "${TARGET_BIN}"
 elif [ -f "cli/CMakeLists.txt" ] && command -v cmake >/dev/null 2>&1; then
-    echo "Prebuilt CLI binary not yet available on cli-bin; building from local source..."
+    echo "Prebuilt CLI binary not yet available on cli branch; building from local source..."
     cmake -B "${TMP_DIR}/build" -S . -DCMAKE_BUILD_TYPE=Release
     cmake --build "${TMP_DIR}/build" --target vmp_cli -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
     cp -f "${TMP_DIR}/build/cli/vmp-cli" "${TARGET_BIN}"
