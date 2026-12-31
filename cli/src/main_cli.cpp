@@ -562,7 +562,7 @@ int main(int argc, char* argv[]) {
                   << "Ultra-Native High-Performance Video Max Player & Benchmark CLI\n"
                   << "Version: " << VMP_VERSION_STRING << " (Beta Preview)\n"
                   << "Standard: C++23 | Optimizations: Native Hardware, LTO\n"
-                  << "License: MIT\n";
+                  << "License: Apache-2.0\n";
         return 0;
     }
 

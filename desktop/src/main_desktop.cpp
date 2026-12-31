@@ -573,7 +573,7 @@ int main(int argc, char** argv) {
             std::cout << "Standard: C++23 | Optimizations: Native Hardware, LTO" << std::endl;
             std::cout << "Graphics: OpenGL 3.3 Core Profile | Audio: SDL2" << std::endl;
             std::cout << "Decoders: FFmpeg libavcodec + VA-API / NVDEC / VideoToolbox + Multi-Thread" << std::endl;
-            std::cout << "License: MIT" << std::endl;
+            std::cout << "License: Apache-2.0" << std::endl;
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "\n[Usage]: VMP [path_to_video_file] [options]" << std::endl;

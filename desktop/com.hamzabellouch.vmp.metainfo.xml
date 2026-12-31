@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>com.hamzabellouch.vmp</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>Apache-2.0</project_license>
   <name>VMP</name>
   <summary>Ultra-native high-performance cross-platform video player</summary>
   <description>

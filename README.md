@@ -136,7 +136,6 @@ VMP/
 │
 ├── desktop/                                 # Desktop GUI Application
 │   ├── CMakeLists.txt                       # Standalone build configuration for GUI & shared library
-│   ├── README.md                            # Desktop user guide & keyboard shortcuts
 │   ├── install.sh                           # Linux desktop installer (prebuilt archive or source build)
 │   ├── vmp.desktop                          # Linux desktop entry
 │   ├── com.hamzabellouch.vmp.metainfo.xml   # AppStream metadata for Linux packages
@@ -199,7 +198,7 @@ Custom modern GLSL post-processing filters rendered in real-time (`S` key):
 
 * **Microsecond-Accurate Clock:** ±0.3 ms audio synchronization powered by the SDL2 audio engine.
 * **Advanced Subtitle Rendering:** SSA/ASS/SRT subtitle styling, multi-track switching (`C`), and FriBidi bidirectional text support.
-* **Automatic Resume Manager:** Remembers playback timestamps across sessions and supports instant resumption.
+* **Automatic Resume Manager:** Remembers playback timestamps and settings across sessions (`%APPDATA%\vmp` on Windows, `~/.config/vmp` on Linux and macOS) and supports instant resumption.
 
 ### Telemetry & Benchmarking Suite
 
