@@ -314,20 +314,53 @@ static std::string get_yt_resolve_script_path() {
     if (std::filesystem::exists("/usr/local/share/vmp/vmp_yt_resolve.py")) {
         return "/usr/local/share/vmp/vmp_yt_resolve.py";
     }
+    if (std::filesystem::exists("/usr/share/vmp/vmp_yt_resolve.py")) {
+        return "/usr/share/vmp/vmp_yt_resolve.py";
+    }
 #endif
     return "";
+}
+
+static bool has_unsafe_url_chars(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c == '\r' || c == '\n' || c == '\0') return true;
+#ifdef _WIN32
+        if (c == '"' || c == '%' || c == '!') return true;
+#endif
+    }
+    return false;
+}
+
+static std::string shell_quote_arg(const std::string& arg) {
+#ifdef _WIN32
+    return "\"" + arg + "\"";
+#else
+    std::string out = "'";
+    for (char c : arg) {
+        if (c == '\'') {
+            out += "'\\''";
+        } else {
+            out += c;
+        }
+    }
+    out += "'";
+    return out;
+#endif
 }
 
 static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
     YouTubeVideoInfo info;
     info.original_url = yt_url;
+    if (yt_url.empty() || has_unsafe_url_chars(yt_url)) {
+        return info;
+    }
     
     std::string script_path = get_yt_resolve_script_path();
     std::string cmd;
     if (!script_path.empty()) {
-        cmd = "python3 \"" + script_path + "\" \"" + yt_url + "\" 2>/dev/null";
+        cmd = "python3 " + shell_quote_arg(script_path) + " " + shell_quote_arg(yt_url) + " 2>/dev/null";
     } else {
-        cmd = "python3 -c 'import sys,subprocess,json; u=sys.argv[1]; d=json.loads(subprocess.check_output([\"yt-dlp\",\"-J\",\"--no-warnings\",u])); "
+        cmd = "python3 -c 'import sys,subprocess,json; u=sys.argv[1]; d=json.loads(subprocess.check_output([\"yt-dlp\",\"-J\",\"--no-warnings\",\"--\",u])); "
               "print(\"TITLE=\" + d.get(\"title\", \"YouTube Video\")); print(\"DURATION=\" + str(d.get(\"duration\", 0.0))); "
               "a_u=\"\"; "
               "for itag in [\"140\",\"251\",\"250\",\"249\",\"139\",\"234\"]: "
@@ -348,7 +381,7 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
               "  bc=max(c, key=sc); fps_i=int(round(bc.get(\"fps\") or 30.0)); "
               "  lbl=(\"8K\" if h>=4320 else (\"4K\" if h>=2160 else (\"1440p\" if h>=1440 else (\"1080p\" if h>=1080 else (\"720p\" if h>=720 else f\"{h}p\"))))); "
               "  if fps_i>=45: lbl+=f\" {fps_i}fps\"; "
-              "  print(f\"QUALITY={lbl}|{h}|\" + bc.get(\"url\"))' \"" + yt_url + "\" 2>/dev/null";
+              "  print(f\"QUALITY={lbl}|{h}|\" + bc.get(\"url\"))' " + shell_quote_arg(yt_url) + " 2>/dev/null";
     }
 
     FILE* pipe = popen(cmd.c_str(), "r");
@@ -448,7 +481,8 @@ static std::vector<PlaylistChannel> parse_m3u_channels(const std::string& conten
 
 static std::string read_url_or_file(const std::string& path_or_url) {
     if (path_or_url.rfind("http://", 0) == 0 || path_or_url.rfind("https://", 0) == 0) {
-        std::string cmd = "curl -s -L --max-time 15 \"" + path_or_url + "\" 2>/dev/null";
+        if (has_unsafe_url_chars(path_or_url)) return "";
+        std::string cmd = "curl -s -L --max-time 15 -- " + shell_quote_arg(path_or_url) + " 2>/dev/null";
         FILE* pipe = popen(cmd.c_str(), "r");
         if (!pipe) return "";
         std::string content;

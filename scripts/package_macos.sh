@@ -94,7 +94,7 @@ CFG
 }
 
 # ==============================================================================
-# Package 1: Standard macOS Release (.dmg & .tar.gz containing VMP.app)
+# Package 1: Standard macOS Release (.dmg containing VMP.app)
 # ==============================================================================
 PKG_STD="VMP-${VERSION}-macOS-${ARCH}"
 DIR_STD="$ROOT_DIR/dist/${PKG_STD}"
@@ -109,9 +109,9 @@ cp -f "$ROOT_DIR/README.md" "$DIR_STD/"
 cp -f "$ROOT_DIR/LICENSE" "$DIR_STD/"
 
 cd "$ROOT_DIR/dist"
-tar -czvf "${PKG_STD}.tar.gz" "${PKG_STD}"
+rm -f "${PKG_STD}.tar.gz" "${PKG_STD}.dmg"
 
-# If hdiutil is available (on native macOS), generate standard drag-and-drop .dmg
+# Generate standard drag-and-drop .dmg on macOS
 if command -v hdiutil &> /dev/null; then
     DMG_DIR="$ROOT_DIR/dist/dmg_staging"
     rm -rf "$DMG_DIR"
@@ -121,8 +121,10 @@ if command -v hdiutil &> /dev/null; then
     hdiutil create -volname "VMP" -srcfolder "$DMG_DIR" -ov -format UDZO "${PKG_STD}.dmg"
     rm -rf "$DMG_DIR"
     echo "=== Successfully created dist/${PKG_STD}.dmg ==="
+else
+    echo "ERROR: hdiutil not found; .dmg can only be generated on macOS." >&2
+    exit 1
 fi
-echo "=== Successfully created dist/${PKG_STD}.tar.gz ==="
 
 # ==============================================================================
 # Package 2: Portable macOS Release (Standalone direct-run .zip)
@@ -140,10 +142,11 @@ cp -f "$ROOT_DIR/README.md" "$DIR_PORTABLE/"
 cp -f "$ROOT_DIR/LICENSE" "$DIR_PORTABLE/"
 
 cd "$ROOT_DIR/dist"
+rm -f "${PKG_PORTABLE}.zip" "${PKG_PORTABLE}.tar.gz"
 if command -v zip &> /dev/null; then
     zip -r "${PKG_PORTABLE}.zip" "${PKG_PORTABLE}"
     echo "=== Successfully created dist/${PKG_PORTABLE}.zip ==="
 else
-    tar -czvf "${PKG_PORTABLE}.tar.gz" "${PKG_PORTABLE}"
-    echo "=== Successfully created dist/${PKG_PORTABLE}.tar.gz ==="
+    echo "ERROR: zip not found; cannot create ${PKG_PORTABLE}.zip." >&2
+    exit 1
 fi

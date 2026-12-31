@@ -8,10 +8,32 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "=== Installing VMP (Video Max Player) for Linux Desktop ==="
 
-# 1. Build VMP from root if not already built
-mkdir -p "$ROOT_DIR/build"
-cmake -B "$ROOT_DIR/build" -S "$ROOT_DIR" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$ROOT_DIR/build" -j$(nproc)
+# 1. Locate prebuilt binaries (release archive) or build from source checkout
+if [ -f "$SCRIPT_DIR/bin/VMP" ]; then
+    echo "Detected prebuilt release package — skipping source build."
+    ENGINE_BIN="$SCRIPT_DIR/bin/VMP"
+    CLI_BIN="$SCRIPT_DIR/bin/vmp-cli"
+elif [ -f "$ROOT_DIR/CMakeLists.txt" ]; then
+    mkdir -p "$ROOT_DIR/build"
+    cmake -B "$ROOT_DIR/build" -S "$ROOT_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$ROOT_DIR/build" -j$(nproc)
+    ENGINE_BIN="$ROOT_DIR/build/desktop/VMP"
+    if [ ! -f "$ENGINE_BIN" ]; then
+        ENGINE_BIN="$ROOT_DIR/build/desktop/vmp"
+    fi
+    CLI_BIN="$ROOT_DIR/build/cli/vmp-cli"
+    if [ ! -f "$CLI_BIN" ]; then
+        CLI_BIN="$ROOT_DIR/build/cli/vmp_cli"
+    fi
+else
+    echo "ERROR: Could not find prebuilt bin/VMP or source CMakeLists.txt." >&2
+    exit 1
+fi
+
+if [ ! -f "$ENGINE_BIN" ]; then
+    echo "ERROR: VMP executable not found at $ENGINE_BIN" >&2
+    exit 1
+fi
 
 # 2. Create required standard directories
 mkdir -p "$HOME/.local/share/applications"
@@ -36,39 +58,15 @@ for sz in 16 24 32 48 64 128 256 512; do
     fi
 done
 
-# 4. Configure and install .desktop file
-DESKTOP_SRC="$SCRIPT_DIR/vmp.desktop"
-DESKTOP_TARGET="$HOME/.local/share/applications/vmp.desktop"
-DESKTOP_SHORTCUT="$HOME/Desktop/VMP.desktop"
-
-ENGINE_BIN="$ROOT_DIR/build/desktop/VMP"
-if [ ! -f "$ENGINE_BIN" ]; then
-    ENGINE_BIN="$ROOT_DIR/build/desktop/vmp"
-fi
-
-sed "s|Exec=VMP|Exec=$ENGINE_BIN|g" "$DESKTOP_SRC" > "$DESKTOP_TARGET"
-chmod +x "$DESKTOP_TARGET"
-
-cp "$DESKTOP_TARGET" "$DESKTOP_SHORTCUT"
-chmod +x "$DESKTOP_SHORTCUT"
-# Trust desktop file in GNOME/KDE if gio is present
-if command -v gio &> /dev/null; then
-    gio set "$DESKTOP_SHORTCUT" metadata::trusted true 2>/dev/null || true
-fi
-
-# 5. Install Desktop app & CLI tool to ~/.local/bin
+# 4. Install Desktop app & CLI tool to ~/.local/bin
 mkdir -p "$HOME/.local/bin"
-if [ -f "$ENGINE_BIN" ]; then
-    rm -f "$HOME/.local/bin/VMP" "$HOME/.local/bin/vmp" "$HOME/.local/bin/vmp_engine"
-    cp -f "$ENGINE_BIN" "$HOME/.local/bin/VMP"
-    chmod +x "$HOME/.local/bin/VMP"
-    ln -sf "$HOME/.local/bin/VMP" "$HOME/.local/bin/vmp"
-    ln -sf "$HOME/.local/bin/VMP" "$HOME/.local/bin/vmp_engine"
-fi
-CLI_BIN="$ROOT_DIR/build/cli/vmp-cli"
-if [ ! -f "$CLI_BIN" ]; then
-    CLI_BIN="$ROOT_DIR/build/cli/vmp_cli"
-fi
+INSTALLED_ENGINE="$HOME/.local/bin/VMP"
+rm -f "$HOME/.local/bin/VMP" "$HOME/.local/bin/vmp" "$HOME/.local/bin/vmp_engine"
+cp -f "$ENGINE_BIN" "$INSTALLED_ENGINE"
+chmod +x "$INSTALLED_ENGINE"
+ln -sf "$INSTALLED_ENGINE" "$HOME/.local/bin/vmp"
+ln -sf "$INSTALLED_ENGINE" "$HOME/.local/bin/vmp_engine"
+
 if [ -f "$CLI_BIN" ]; then
     rm -f "$HOME/.local/bin/vmp-cli" "$HOME/.local/bin/vmp_cli"
     cp -f "$CLI_BIN" "$HOME/.local/bin/vmp-cli"
@@ -76,13 +74,30 @@ if [ -f "$CLI_BIN" ]; then
     ln -sf "$HOME/.local/bin/vmp-cli" "$HOME/.local/bin/vmp_cli"
 fi
 
-# 5.1 Install helper scripts (e.g. YouTube resolver)
+# 4.1 Install helper scripts (e.g. YouTube resolver)
 mkdir -p "$HOME/.local/share/vmp"
 if [ -f "$SCRIPT_DIR/scripts/vmp_yt_resolve.py" ]; then
     cp -f "$SCRIPT_DIR/scripts/vmp_yt_resolve.py" "$HOME/.local/share/vmp/vmp_yt_resolve.py"
     cp -f "$SCRIPT_DIR/scripts/vmp_yt_resolve.py" "$HOME/.local/bin/vmp_yt_resolve.py"
     chmod +x "$HOME/.local/share/vmp/vmp_yt_resolve.py"
     chmod +x "$HOME/.local/bin/vmp_yt_resolve.py"
+fi
+
+# 5. Configure and install .desktop file pointing to installed binary
+DESKTOP_SRC="$SCRIPT_DIR/vmp.desktop"
+DESKTOP_TARGET="$HOME/.local/share/applications/vmp.desktop"
+DESKTOP_SHORTCUT="$HOME/Desktop/VMP.desktop"
+
+if [ -f "$DESKTOP_SRC" ]; then
+    sed "s|Exec=VMP|Exec=\"$INSTALLED_ENGINE\"|g" "$DESKTOP_SRC" > "$DESKTOP_TARGET"
+    chmod +x "$DESKTOP_TARGET"
+
+    cp "$DESKTOP_TARGET" "$DESKTOP_SHORTCUT"
+    chmod +x "$DESKTOP_SHORTCUT"
+    # Trust desktop file in GNOME/KDE if gio is present
+    if command -v gio &> /dev/null; then
+        gio set "$DESKTOP_SHORTCUT" metadata::trusted true 2>/dev/null || true
+    fi
 fi
 
 # 6. Update desktop database
@@ -125,6 +140,6 @@ echo "✔ VMP (Video Max Player) successfully installed as Desktop App!"
 echo "✔ Applications Menu shortcut: ~/.local/share/applications/vmp.desktop"
 echo "✔ Desktop shortcut: ~/Desktop/VMP.desktop"
 echo "✔ CLI tool installed: ~/.local/bin/vmp-cli (run: vmp-cli)"
-echo "✔ Run Desktop: $ENGINE_BIN (or type VMP / vmp)"
+echo "✔ Run Desktop: $INSTALLED_ENGINE (or type VMP / vmp)"
 echo "✔ Run CLI:     ~/.local/bin/vmp-cli (or type vmp-cli)"
 echo "=========================================================="

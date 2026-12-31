@@ -11,9 +11,10 @@ Ultra-native, high-performance cross-platform desktop video player with hardware
 You do not need to build from source. Download pre-compiled packages from [GitHub Releases](https://github.com/hamzabellouch/vmp/releases):
 - **Windows (Installer):** `VMP-v0.0.5-beta-Windows-Setup.exe`
 - **Windows (Portable):** `VMP-v0.0.5-beta-Windows-Portable.exe`
-- **Linux (Standard with Installer):** `VMP-v0.0.5-beta-Linux-x86_64.tar.gz`
-- **Linux (Portable Direct-Run):** `VMP-v0.0.5-beta-Linux-Portable.tar.gz`
-- **macOS (Standard DMG):** `VMP-v0.0.5-beta-macOS.dmg`
+- **Linux (Debian / Ubuntu / Kali / Mint Installer):** `VMP-v0.0.5-beta-Linux-x86_64.deb`
+- **Linux (Universal Archive — Fedora, Arch & all):** `VMP-v0.0.5-beta-Linux-x86_64.tar.gz`
+- **Linux (Portable Single-File):** `VMP-v0.0.5-beta-Linux-x86_64.AppImage`
+- **macOS (Standard DMG):** `VMP-v0.0.5-beta-macOS-arm64.dmg`
 - **macOS (Portable ZIP):** `VMP-v0.0.5-beta-macOS-Portable.zip`
 
 ---

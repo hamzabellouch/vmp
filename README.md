@@ -23,18 +23,19 @@ The platform is designed to help video engineers, performance analysts, develope
 
 You do **not** need to compile the source code yourself to use VMP. Pre-compiled standalone binaries are packaged and distributed directly via [GitHub Releases](https://github.com/hamzabellouch/vmp/releases):
 
-### 🖥️ Desktop Player Packages (6 Distributions):
+### 🖥️ Desktop Player Packages (7 Distributions):
 
 #### 🐧 Linux Packages:
-* **Standard Desktop (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-x86_64.tar.gz`** — Full desktop release containing `VMP`, `vmp-cli`, application icons, and `install.sh` for complete desktop and menu integration.
-* **Portable Desktop (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-Portable.tar.gz`** — Direct-run portable package: extract, open `bin/`, and double-click `VMP` without installing anything!
+* **Debian / Ubuntu Installer (`.deb`):** **`VMP-v0.0.5-beta-Linux-x86_64.deb`** — One-click installer for Debian, Ubuntu, Kali Linux, and Linux Mint with automatic desktop integration and dependency resolution.
+* **Universal Archive (`.tar.gz`):** **`VMP-v0.0.5-beta-Linux-x86_64.tar.gz`** — Works on all Linux distributions (including Fedora, Arch Linux, and openSUSE); contains prebuilt `VMP`, `vmp-cli`, application icons, and `install.sh`.
+* **Portable Single-File (`.AppImage`):** **`VMP-v0.0.5-beta-Linux-x86_64.AppImage`** — Single executable portable package ready to run directly on any Linux distro without installation.
 
 #### 🪟 Windows Packages:
 * **Installer Desktop (`.exe`):** **`VMP-v0.0.5-beta-Windows-Setup.exe`** — Standard Windows setup wizard (installs to `Program Files\VMP`, creates Start Menu & Desktop shortcuts, registers uninstaller, and supports video file associations).
 * **Portable Desktop (`.exe`):** **`VMP-v0.0.5-beta-Windows-Portable.exe`** — Single standalone executable ready to run directly without installation or extraction.
 
 #### 🍏 macOS Packages:
-* **Standard Desktop (`.dmg` / `.tar.gz`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.
+* **Standard Desktop (`.dmg`):** **`VMP-v0.0.5-beta-macOS-arm64.dmg`** — Native macOS disk image containing `VMP.app` with drag-and-drop installation to `/Applications` and VideoToolbox zero-copy acceleration.
 * **Portable Desktop (`.zip`):** **`VMP-v0.0.5-beta-macOS-Portable.zip`** — Direct-run portable `VMP.app` bundle with self-contained local settings.
 
 ---

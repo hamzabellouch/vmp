@@ -6,7 +6,7 @@ import subprocess
 def resolve_youtube(url):
     try:
         # Run yt-dlp with json dump
-        cmd = ["yt-dlp", "-J", "--no-warnings", "--flat-playlist", url]
+        cmd = ["yt-dlp", "-J", "--no-warnings", "--flat-playlist", "--", url]
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=35)
         if proc.returncode != 0:
             print(f"ERROR=yt-dlp failed: {proc.stderr.strip()}", file=sys.stderr)
