@@ -1,15 +1,27 @@
 #include "hw_decoder.h"
 #include <algorithm>
 #include <cstdlib>
+#include <mutex>
+#include <unordered_map>
 
-static enum AVPixelFormat g_hw_pix_fmt = AV_PIX_FMT_NONE;
+static std::mutex g_hw_fmt_mutex;
+static std::unordered_map<const AVCodecContext*, enum AVPixelFormat> g_hw_pix_fmt_map;
 
 enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* pix_fmts) {
-    (void)ctx;
+    enum AVPixelFormat target_fmt = AV_PIX_FMT_NONE;
+    {
+        std::lock_guard<std::mutex> lock(g_hw_fmt_mutex);
+        auto it = g_hw_pix_fmt_map.find(ctx);
+        if (it != g_hw_pix_fmt_map.end()) {
+            target_fmt = it->second;
+        }
+    }
     const enum AVPixelFormat* p;
-    for (p = pix_fmts; *p != -1; p++) {
-        if (*p == g_hw_pix_fmt) {
-            return *p;
+    if (target_fmt != AV_PIX_FMT_NONE) {
+        for (p = pix_fmts; *p != -1; p++) {
+            if (*p == target_fmt) {
+                return *p;
+            }
         }
     }
     std::cerr << "[VMP HW] Note: Hardware surface format unavailable. Falling back to software decoding." << std::endl;
@@ -25,9 +37,21 @@ enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* 
 HardwareDecoder::HardwareDecoder() {}
 
 HardwareDecoder::~HardwareDecoder() {
+    release();
+}
+
+void HardwareDecoder::release() {
+    if (registered_ctx) {
+        std::lock_guard<std::mutex> lock(g_hw_fmt_mutex);
+        g_hw_pix_fmt_map.erase(registered_ctx);
+        registered_ctx = nullptr;
+    }
     if (hw_device_ctx) {
         av_buffer_unref(&hw_device_ctx);
+        hw_device_ctx = nullptr;
     }
+    active_device_type = AV_HWDEVICE_TYPE_NONE;
+    active_pix_fmt = AV_PIX_FMT_NONE;
 }
 
 std::vector<std::string> HardwareDecoder::get_supported_hw_devices() {
@@ -84,9 +108,8 @@ bool HardwareDecoder::init_hardware_context(AVCodecContext* codec_ctx, enum AVHW
         setenv("LIBVA_DRIVER_NAME", "i965", 0);
     }
 #endif
-    if (hw_device_ctx) {
-        av_buffer_unref(&hw_device_ctx);
-        hw_device_ctx = nullptr;
+    if (hw_device_ctx || registered_ctx) {
+        release();
     }
 
     int err = av_hwdevice_ctx_create(&hw_device_ctx, type, NULL, NULL, 0);
@@ -120,30 +143,35 @@ bool HardwareDecoder::init_hardware_context(AVCodecContext* codec_ctx, enum AVHW
         if (!config) {
             std::cerr << "[VMP HW] Decoder " << codec_ctx->codec->name 
                       << " does not support HW device type " << av_hwdevice_get_type_name(type) << std::endl;
-            av_buffer_unref(&hw_device_ctx);
-            hw_device_ctx = nullptr;
+            release();
             return false;
         }
         if (config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX &&
             config->device_type == type) {
-            g_hw_pix_fmt = config->pix_fmt;
+            active_pix_fmt = config->pix_fmt;
+            registered_ctx = codec_ctx;
+            {
+                std::lock_guard<std::mutex> lock(g_hw_fmt_mutex);
+                g_hw_pix_fmt_map[codec_ctx] = active_pix_fmt;
+            }
             codec_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
             codec_ctx->get_format = get_hw_format;
             std::cout << "[VMP HW] Successfully attached HW Device: " << av_hwdevice_get_type_name(type) 
-                      << " (PixFmt: " << av_get_pix_fmt_name(g_hw_pix_fmt) << ")" << std::endl;
+                      << " (PixFmt: " << av_get_pix_fmt_name(active_pix_fmt) << ")" << std::endl;
             return true;
         }
     }
 
-    if (hw_device_ctx) {
-        av_buffer_unref(&hw_device_ctx);
-        hw_device_ctx = nullptr;
-    }
+    release();
     return false;
 }
 
 AVPixelFormat HardwareDecoder::find_best_pixel_format(AVCodecContext* ctx, enum AVHWDeviceType type) {
-    (void)ctx;
     (void)type;
-    return g_hw_pix_fmt;
+    if (ctx && ctx == registered_ctx && active_pix_fmt != AV_PIX_FMT_NONE) {
+        return active_pix_fmt;
+    }
+    std::lock_guard<std::mutex> lock(g_hw_fmt_mutex);
+    auto it = g_hw_pix_fmt_map.find(ctx);
+    return (it != g_hw_pix_fmt_map.end()) ? it->second : active_pix_fmt;
 }

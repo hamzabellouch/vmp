@@ -6,6 +6,43 @@
 #include <filesystem>
 #include <regex>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+static std::filesystem::path sub_path_from_utf8(const std::string& utf8) {
+#ifdef _WIN32
+    if (utf8.empty()) return std::filesystem::path();
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return std::filesystem::path(utf8);
+    std::wstring w(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &w[0], len);
+    return std::filesystem::path(w);
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
+static std::string sub_path_to_utf8(const std::filesystem::path& p) {
+#ifdef _WIN32
+    std::wstring w = p.wstring();
+    if (w.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return p.string();
+    std::string out(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &out[0], len, nullptr, nullptr);
+    return out;
+#else
+    return p.string();
+#endif
+}
+
 static double parse_srt_time(const std::string& time_str) {
     int hrs = 0, mins = 0, secs = 0, ms = 0;
     // Standard SRT with comma: HH:MM:SS,mmm
@@ -61,7 +98,7 @@ std::string SubtitleParser::clean_ass_formatting(const std::string& raw) {
 
 std::vector<SubtitleEntry> SubtitleParser::parse_srt(const std::string& filepath) {
     std::vector<SubtitleEntry> entries;
-    std::ifstream file(filepath);
+    std::ifstream file(sub_path_from_utf8(filepath));
     if (!file.is_open()) return entries;
 
     std::string line;
@@ -81,10 +118,20 @@ std::vector<SubtitleEntry> SubtitleParser::parse_srt(const std::string& filepath
                 std::string start_str = line.substr(0, arrow_pos);
                 std::string end_str = line.substr(arrow_pos + 3);
 
-                start_str.erase(0, start_str.find_first_not_of(" \t"));
-                start_str.erase(start_str.find_last_not_of(" \t") + 1);
-                end_str.erase(0, end_str.find_first_not_of(" \t"));
-                end_str.erase(end_str.find_last_not_of(" \t") + 1);
+                size_t s1 = start_str.find_first_not_of(" \t");
+                if (s1 != std::string::npos) {
+                    start_str.erase(0, s1);
+                    start_str.erase(start_str.find_last_not_of(" \t") + 1);
+                } else {
+                    start_str.clear();
+                }
+                size_t e1 = end_str.find_first_not_of(" \t");
+                if (e1 != std::string::npos) {
+                    end_str.erase(0, e1);
+                    end_str.erase(end_str.find_last_not_of(" \t") + 1);
+                } else {
+                    end_str.clear();
+                }
 
                 current_entry.start_time = parse_srt_time(start_str);
                 current_entry.end_time = parse_srt_time(end_str);
@@ -117,7 +164,7 @@ std::vector<SubtitleEntry> SubtitleParser::parse_srt(const std::string& filepath
 
 std::vector<SubtitleEntry> SubtitleParser::parse_ass(const std::string& filepath) {
     std::vector<SubtitleEntry> entries;
-    std::ifstream file(filepath);
+    std::ifstream file(sub_path_from_utf8(filepath));
     if (!file.is_open()) return entries;
 
     std::string line;
@@ -188,30 +235,30 @@ std::vector<SubtitleTrack> SubtitleParser::find_subtitle_tracks_for_video(const 
     std::vector<SubtitleTrack> tracks;
     if (video_path.empty()) return tracks;
 
-    std::filesystem::path v_path(video_path);
-    std::string stem = v_path.stem().string();
+    std::filesystem::path v_path = sub_path_from_utf8(video_path);
+    std::filesystem::path stem = v_path.stem();
     std::filesystem::path dir = v_path.parent_path();
     if (dir.empty()) dir = ".";
 
     if (!std::filesystem::exists(dir)) return tracks;
 
     // Check direct matching subtitle files
-    std::vector<std::string> candidates = {
-        (dir / (stem + ".ass")).string(),
-        (dir / (stem + ".ssa")).string(),
-        (dir / (stem + ".srt")).string(),
-        (dir / (stem + ".en.ass")).string(),
-        (dir / (stem + ".en.srt")).string(),
-        (dir / (stem + ".ar.ass")).string(),
-        (dir / (stem + ".ar.srt")).string()
+    std::vector<std::filesystem::path> candidates = {
+        dir / std::filesystem::path(stem).concat(".ass"),
+        dir / std::filesystem::path(stem).concat(".ssa"),
+        dir / std::filesystem::path(stem).concat(".srt"),
+        dir / std::filesystem::path(stem).concat(".en.ass"),
+        dir / std::filesystem::path(stem).concat(".en.srt"),
+        dir / std::filesystem::path(stem).concat(".ar.ass"),
+        dir / std::filesystem::path(stem).concat(".ar.srt")
     };
 
     for (const auto& cand : candidates) {
         if (std::filesystem::exists(cand)) {
             SubtitleTrack track;
-            track.filepath = cand;
-            track.title = std::filesystem::path(cand).filename().string();
-            track.entries = parse_file(cand);
+            track.filepath = sub_path_to_utf8(cand);
+            track.title = sub_path_to_utf8(cand.filename());
+            track.entries = parse_file(track.filepath);
             if (!track.entries.empty()) {
                 tracks.push_back(track);
             }

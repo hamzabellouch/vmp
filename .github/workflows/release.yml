@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 2. Package Portable Windows Release (direct standalone .exe, no .zip)
-          Copy-Item build\desktop\VMP.exe "dist\VMP-v0.1.0-beta-Windows-Portable.exe" -Force
+          Copy-Item build\desktop\VMP.exe "dist\VMP-v0.1.1-beta-Windows-Portable.exe" -Force
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v7
@@ -245,7 +245,7 @@ jobs:
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
-          name: "VMP v0.1.0-beta"
+          name: "VMP v0.1.1-beta"
           files: release-artifacts/*
           draft: false
           prerelease: false

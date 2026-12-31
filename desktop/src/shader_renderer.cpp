@@ -5,8 +5,18 @@
 #include "font_data.h"
 #include <vector>
 #include <fstream>
+#include <filesystem>
 #include <cmath>
 #include <algorithm>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #if __has_include(<fribidi.h>)
@@ -326,6 +336,23 @@ bool ShaderRenderer::init_gl_shaders() {
     glDeleteShader(vs);
     glDeleteShader(fs);
 
+    // Cache video shader uniform locations once to avoid per-frame driver lookups
+    loc_vid_scale = glGetUniformLocation(shader_program, "uScale");
+    loc_vid_zoom = glGetUniformLocation(shader_program, "uZoom");
+    loc_vid_pan = glGetUniformLocation(shader_program, "uPan");
+    loc_vid_format_mode = glGetUniformLocation(shader_program, "formatMode");
+    loc_vid_enable_hdr = glGetUniformLocation(shader_program, "enableHDR");
+    loc_vid_enable_sharpness = glGetUniformLocation(shader_program, "enableSharpness");
+    loc_vid_sharpness_strength = glGetUniformLocation(shader_program, "sharpnessStrength");
+    loc_vid_tex_size = glGetUniformLocation(shader_program, "uTexSize");
+    loc_vid_brightness = glGetUniformLocation(shader_program, "uBrightness");
+    loc_vid_contrast = glGetUniformLocation(shader_program, "uContrast");
+    loc_vid_saturation = glGetUniformLocation(shader_program, "uSaturation");
+    loc_vid_tex_y = glGetUniformLocation(shader_program, "texY");
+    loc_vid_tex_u = glGetUniformLocation(shader_program, "texU");
+    loc_vid_tex_v = glGetUniformLocation(shader_program, "texV");
+    loc_vid_tex_uv = glGetUniformLocation(shader_program, "texUV");
+
     // Setup UI Shaders
     GLuint uvs = compile_shader(GL_VERTEX_SHADER, ui_vertex_shader_src);
     GLuint ufs = compile_shader(GL_FRAGMENT_SHADER, ui_fragment_shader_src);
@@ -335,6 +362,21 @@ bool ShaderRenderer::init_gl_shaders() {
     glLinkProgram(ui_shader_program);
     glDeleteShader(uvs);
     glDeleteShader(ufs);
+
+    // Cache UI shader uniform locations once
+    loc_ui_screen_size = glGetUniformLocation(ui_shader_program, "uScreenSize");
+    loc_ui_tex = glGetUniformLocation(ui_shader_program, "uTex");
+    loc_ui_use_tex = glGetUniformLocation(ui_shader_program, "uUseTex");
+    loc_ui_is_circle = glGetUniformLocation(ui_shader_program, "uIsCircle");
+    loc_ui_is_ring = glGetUniformLocation(ui_shader_program, "uIsRing");
+    loc_ui_is_radial_glow = glGetUniformLocation(ui_shader_program, "uIsRadialGlow");
+    loc_ui_is_rounded_rect = glGetUniformLocation(ui_shader_program, "uIsRoundedRect");
+    loc_ui_rect_size = glGetUniformLocation(ui_shader_program, "uRectSize");
+    loc_ui_radius = glGetUniformLocation(ui_shader_program, "uRadius");
+    loc_ui_ring_thickness = glGetUniformLocation(ui_shader_program, "uRingThickness");
+    loc_ui_glow_falloff = glGetUniformLocation(ui_shader_program, "uGlowFalloff");
+    loc_ui_color = glGetUniformLocation(ui_shader_program, "uColor");
+    loc_ui_alpha = glGetUniformLocation(ui_shader_program, "uAlpha");
 
     glGenVertexArrays(1, &ui_vao);
     glGenBuffers(1, &ui_vbo);
@@ -728,36 +770,36 @@ void ShaderRenderer::render(int window_width, int window_height, bool menu_bar_v
         }
     }
 
-    glUniform2f(glGetUniformLocation(shader_program, "uScale"), scale_x, scale_y);
-    glUniform1f(glGetUniformLocation(shader_program, "uZoom"), zoom_scale);
-    glUniform2f(glGetUniformLocation(shader_program, "uPan"), pan_offset_x, pan_offset_y);
-    glUniform1i(glGetUniformLocation(shader_program, "formatMode"), format_mode);
-    glUniform1i(glGetUniformLocation(shader_program, "enableHDR"), hdr_enabled ? 1 : 0);
-    glUniform1i(glGetUniformLocation(shader_program, "enableSharpness"), sharpness_enabled ? 1 : 0);
-    glUniform1f(glGetUniformLocation(shader_program, "sharpnessStrength"), sharpness_strength);
-    glUniform2f(glGetUniformLocation(shader_program, "uTexSize"), static_cast<float>(current_width), static_cast<float>(current_height));
-    glUniform1f(glGetUniformLocation(shader_program, "uBrightness"), brightness);
-    glUniform1f(glGetUniformLocation(shader_program, "uContrast"), contrast);
-    glUniform1f(glGetUniformLocation(shader_program, "uSaturation"), saturation);
+    glUniform2f(loc_vid_scale, scale_x, scale_y);
+    glUniform1f(loc_vid_zoom, zoom_scale);
+    glUniform2f(loc_vid_pan, pan_offset_x, pan_offset_y);
+    glUniform1i(loc_vid_format_mode, format_mode);
+    glUniform1i(loc_vid_enable_hdr, hdr_enabled ? 1 : 0);
+    glUniform1i(loc_vid_enable_sharpness, sharpness_enabled ? 1 : 0);
+    glUniform1f(loc_vid_sharpness_strength, sharpness_strength);
+    glUniform2f(loc_vid_tex_size, static_cast<float>(current_width), static_cast<float>(current_height));
+    glUniform1f(loc_vid_brightness, brightness);
+    glUniform1f(loc_vid_contrast, contrast);
+    glUniform1f(loc_vid_saturation, saturation);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, y_texture);
-    glUniform1i(glGetUniformLocation(shader_program, "texY"), 0);
+    glUniform1i(loc_vid_tex_y, 0);
 
     if (format_mode == 0 || format_mode == 3) {
         // YUV420P / YUV420P10 (Planar YUV)
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, u_texture);
-        glUniform1i(glGetUniformLocation(shader_program, "texU"), 1);
+        glUniform1i(loc_vid_tex_u, 1);
 
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D, v_texture);
-        glUniform1i(glGetUniformLocation(shader_program, "texV"), 2);
+        glUniform1i(loc_vid_tex_v, 2);
     } else if (format_mode == 1) {
         // NV12 / P010
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, uv_texture);
-        glUniform1i(glGetUniformLocation(shader_program, "texUV"), 1);
+        glUniform1i(loc_vid_tex_uv, 1);
     }
 
     glBindVertexArray(vao);
@@ -780,12 +822,14 @@ void ShaderRenderer::draw_ui_rect(float x, float y, float w, float h, float r, f
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 0);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -810,14 +854,16 @@ void ShaderRenderer::draw_ui_rounded_rect(float x, float y, float w, float h, fl
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 1);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uRectSize"), w, h);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uRadius"), radius);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 0);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 1);
+    glUniform2f(loc_ui_rect_size, w, h);
+    glUniform1f(loc_ui_radius, radius);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -847,12 +893,14 @@ void ShaderRenderer::draw_ui_circle(float cx, float cy, float radius, float r, f
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 1);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 0);
+    glUniform1i(loc_ui_is_circle, 1);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -881,16 +929,16 @@ void ShaderRenderer::draw_ui_ring(float cx, float cy, float radius, float thickn
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 1);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uRectSize"), sz, sz);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uRingThickness"), thickness);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 0);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_ring, 1);
+    glUniform2f(loc_ui_rect_size, sz, sz);
+    glUniform1f(loc_ui_ring_thickness, thickness);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -900,7 +948,7 @@ void ShaderRenderer::draw_ui_ring(float cx, float cy, float radius, float thickn
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glDisable(GL_BLEND);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 0);
+    glUniform1i(loc_ui_is_ring, 0);
 }
 
 void ShaderRenderer::draw_ui_radial_glow(float cx, float cy, float radius, float falloff, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
@@ -919,15 +967,15 @@ void ShaderRenderer::draw_ui_radial_glow(float cx, float cy, float radius, float
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRing"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 1);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uGlowFalloff"), falloff);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 0);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 1);
+    glUniform1f(loc_ui_glow_falloff, falloff);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -937,7 +985,7 @@ void ShaderRenderer::draw_ui_radial_glow(float cx, float cy, float radius, float
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glDisable(GL_BLEND);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
 }
 
 void ShaderRenderer::draw_ui_icon(GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
@@ -953,16 +1001,18 @@ void ShaderRenderer::draw_ui_icon(GLuint tex, float x, float y, float w, float h
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 1);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 1);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uTex"), 0);
+    glUniform1i(loc_ui_tex, 0);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -987,18 +1037,20 @@ void ShaderRenderer::draw_ui_rounded_icon(GLuint tex, float x, float y, float w,
     };
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 1);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 1);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uRectSize"), w, h);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uRadius"), radius);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 1);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 1);
+    glUniform2f(loc_ui_rect_size, w, h);
+    glUniform1f(loc_ui_radius, radius);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uTex"), 0);
+    glUniform1i(loc_ui_tex, 0);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -1057,6 +1109,26 @@ bool ShaderRenderer::init_font_engine() {
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
     };
+#ifdef _WIN32
+    char win_dir_buf[MAX_PATH] = {0};
+    UINT win_dir_len = GetWindowsDirectoryA(win_dir_buf, MAX_PATH);
+    std::string fonts_dir = (win_dir_len > 0) ? (std::string(win_dir_buf, win_dir_len) + "\\Fonts\\") : "C:\\Windows\\Fonts\\";
+    const std::string win_fallbacks[] = {
+        fonts_dir + "segoeui.ttf",
+        fonts_dir + "tahoma.ttf",
+        fonts_dir + "arial.ttf",
+        fonts_dir + "arabtype.ttf"
+    };
+    for (const auto& path : win_fallbacks) {
+        FT_Face fb = nullptr;
+        if (FT_New_Face(ft, path.c_str(), 0, &fb) == 0) {
+            ft_fallback_face = fb;
+            FT_Select_Charmap(fb, FT_ENCODING_UNICODE);
+            break;
+        }
+    }
+    (void)fallback_paths;
+#else
     for (const char* path : fallback_paths) {
         FT_Face fb = nullptr;
         if (FT_New_Face(ft, path, 0, &fb) == 0) {
@@ -1065,6 +1137,7 @@ bool ShaderRenderer::init_font_engine() {
             break;
         }
     }
+#endif
 
     font_initialized = (ft_face != nullptr || ft_fallback_face != nullptr);
     return font_initialized;
@@ -1237,14 +1310,16 @@ void ShaderRenderer::draw_ui_text(const std::string& text, float x, float y, flo
     float cur_x = std::round(x);
 
     glUseProgram(ui_shader_program);
-    glUniform2f(glGetUniformLocation(ui_shader_program, "uScreenSize"), static_cast<float>(win_w), static_cast<float>(win_h));
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uUseTex"), 1);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsCircle"), 0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRoundedRect"), 0);
-    glUniform4f(glGetUniformLocation(ui_shader_program, "uColor"), r, g, b, a);
-    glUniform1f(glGetUniformLocation(ui_shader_program, "uAlpha"), ui_alpha);
+    glUniform2f(loc_ui_screen_size, static_cast<float>(win_w), static_cast<float>(win_h));
+    glUniform1i(loc_ui_use_tex, 1);
+    glUniform1i(loc_ui_is_circle, 0);
+    glUniform1i(loc_ui_is_ring, 0);
+    glUniform1i(loc_ui_is_radial_glow, 0);
+    glUniform1i(loc_ui_is_rounded_rect, 0);
+    glUniform4f(loc_ui_color, r, g, b, a);
+    glUniform1f(loc_ui_alpha, ui_alpha);
     glActiveTexture(GL_TEXTURE0);
-    glUniform1i(glGetUniformLocation(ui_shader_program, "uTex"), 0);
+    glUniform1i(loc_ui_tex, 0);
 
     glBindVertexArray(ui_vao);
     glBindBuffer(GL_ARRAY_BUFFER, ui_vbo);
@@ -1605,7 +1680,22 @@ bool ShaderRenderer::save_framebuffer_screenshot(int width, int height, const st
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, width, height, GL_BGR, GL_UNSIGNED_BYTE, pixels.data());
 
+#ifdef _WIN32
+    std::filesystem::path out_path;
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, filepath.c_str(), static_cast<int>(filepath.size()), nullptr, 0);
+        if (wlen > 0) {
+            std::wstring ws(wlen, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, filepath.c_str(), static_cast<int>(filepath.size()), &ws[0], wlen);
+            out_path = std::filesystem::path(ws);
+        } else {
+            out_path = std::filesystem::path(filepath);
+        }
+    }
+    std::ofstream out(out_path, std::ios::binary);
+#else
     std::ofstream out(filepath, std::ios::binary);
+#endif
     if (!out.is_open()) return false;
 
     // BMP File Header (14 bytes)

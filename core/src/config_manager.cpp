@@ -4,6 +4,30 @@
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
+#include <cstdlib>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+static std::filesystem::path cfg_path_from_utf8(const std::string& utf8) {
+#ifdef _WIN32
+    if (utf8.empty()) return std::filesystem::path();
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return std::filesystem::path(utf8);
+    std::wstring w(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &w[0], len);
+    return std::filesystem::path(w);
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
 
 static std::string trim(const std::string& str) {
     size_t first = str.find_first_not_of(" \t\r\n");
@@ -36,9 +60,9 @@ std::string ConfigManager::determine_default_config_path() {
 
     std::filesystem::path base_path;
 #ifdef _WIN32
-    const char* appdata = std::getenv("APPDATA");
-    if (appdata && std::string(appdata).length() > 0) {
-        base_path = std::filesystem::path(appdata) / "vmp";
+    const wchar_t* appdata = _wgetenv(L"APPDATA");
+    if (appdata && appdata[0] != L'\0') {
+        base_path = std::filesystem::path(appdata) / L"vmp";
     } else {
         base_path = ".vmp";
     }
@@ -60,6 +84,15 @@ std::string ConfigManager::determine_default_config_path() {
         std::filesystem::create_directories(base_path);
     } catch (...) {}
 
+#ifdef _WIN32
+    std::wstring full = (base_path / L"config.ini").wstring();
+    int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), nullptr, 0, nullptr, nullptr);
+    if (len > 0) {
+        std::string out(len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), &out[0], len, nullptr, nullptr);
+        return out;
+    }
+#endif
     return (base_path / "config.ini").string();
 }
 
@@ -69,7 +102,7 @@ bool ConfigManager::load(const std::string& custom_path) {
         config_path = custom_path;
     }
 
-    std::ifstream file(config_path);
+    std::ifstream file(cfg_path_from_utf8(config_path));
     if (!file.is_open()) {
         // Apply sensible defaults
         settings["audio"]["volume"] = "1.0";
@@ -116,14 +149,15 @@ bool ConfigManager::load(const std::string& custom_path) {
 
 bool ConfigManager::save() {
     std::lock_guard<std::mutex> lock(config_mutex);
+    std::filesystem::path cfg_p = cfg_path_from_utf8(config_path);
     try {
-        std::filesystem::path dir = std::filesystem::path(config_path).parent_path();
+        std::filesystem::path dir = cfg_p.parent_path();
         if (!dir.empty()) {
             std::filesystem::create_directories(dir);
         }
     } catch (...) {}
 
-    std::ofstream file(config_path, std::ios::trunc);
+    std::ofstream file(cfg_p, std::ios::trunc);
     if (!file.is_open()) {
         return false;
     }

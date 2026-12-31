@@ -1,4 +1,5 @@
 #include <iostream>
+#include <fstream>
 #include <iomanip>
 #include "gl_win_loader.h"
 #include <filesystem>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <climits>
 #include <cstdlib>
+#include <mutex>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -20,6 +22,8 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shellapi.h>
+#include <wininet.h>
 #include <dwmapi.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
@@ -58,6 +62,254 @@ static inline int set_env_var(const char* name, const char* value, int overwrite
     return _putenv_s(name, value);
 }
 #define setenv set_env_var
+
+static std::wstring win_utf8_to_wide(const std::string& utf8) {
+    if (utf8.empty()) return L"";
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return L"";
+    std::wstring out(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &out[0], len);
+    return out;
+}
+
+static std::string win_wide_to_utf8(const std::wstring& wide) {
+    if (wide.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return "";
+    std::string out(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], len, nullptr, nullptr);
+    return out;
+}
+
+static std::filesystem::path vmp_path_from_utf8(const std::string& utf8) {
+    return std::filesystem::path(win_utf8_to_wide(utf8));
+}
+
+static std::string vmp_path_to_utf8(const std::filesystem::path& p) {
+    return win_wide_to_utf8(p.wstring());
+}
+
+static std::wstring win_quote_arg(const std::wstring& arg) {
+    if (arg.empty()) return L"\"\"";
+    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    size_t backslashes = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            backslashes = 0;
+            out.push_back(ch);
+        }
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+static bool win_run_process_capture(const std::vector<std::wstring>& args, std::string& out_stdout, DWORD timeout_ms = 40000) {
+    out_stdout.clear();
+    if (args.empty()) return false;
+
+    std::wstring cmdline;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) cmdline.push_back(L' ');
+        cmdline += win_quote_arg(args[i]);
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE hRead = nullptr;
+    HANDLE hWrite = nullptr;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        return false;
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE hNullOut = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE hNullIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWrite;
+    si.hStdError = (hNullOut != INVALID_HANDLE_VALUE) ? hNullOut : hWrite;
+    si.hStdInput = (hNullIn != INVALID_HANDLE_VALUE) ? hNullIn : nullptr;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmd_buf(cmdline.begin(), cmdline.end());
+    cmd_buf.push_back(L'\0');
+
+    BOOL created = CreateProcessW(nullptr, cmd_buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(hWrite);
+    if (hNullOut != INVALID_HANDLE_VALUE) CloseHandle(hNullOut);
+    if (hNullIn != INVALID_HANDLE_VALUE) CloseHandle(hNullIn);
+
+    if (!created) {
+        CloseHandle(hRead);
+        return false;
+    }
+
+    constexpr size_t kMaxOutputBytes = 4 * 1024 * 1024;
+    auto deadline = GetTickCount64() + timeout_ms;
+    char buf[4096];
+    bool timed_out = false;
+
+    while (true) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(hRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD to_read = std::min<DWORD>(avail, sizeof(buf));
+            DWORD bytes_read = 0;
+            if (ReadFile(hRead, buf, to_read, &bytes_read, nullptr) && bytes_read > 0) {
+                if (out_stdout.size() + bytes_read <= kMaxOutputBytes) {
+                    out_stdout.append(buf, bytes_read);
+                }
+            }
+            continue;
+        }
+        DWORD wait_res = WaitForSingleObject(pi.hProcess, 25);
+        if (wait_res == WAIT_OBJECT_0) {
+            while (PeekNamedPipe(hRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                DWORD to_read = std::min<DWORD>(avail, sizeof(buf));
+                DWORD bytes_read = 0;
+                if (!ReadFile(hRead, buf, to_read, &bytes_read, nullptr) || bytes_read == 0) break;
+                if (out_stdout.size() + bytes_read <= kMaxOutputBytes) {
+                    out_stdout.append(buf, bytes_read);
+                }
+            }
+            break;
+        }
+        if (GetTickCount64() >= deadline) {
+            timed_out = true;
+            TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+    }
+
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(hRead);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (!timed_out && exit_code == 0);
+}
+
+static std::string win_http_get(const std::string& url) {
+    HINTERNET hInternet = InternetOpenW(L"VMP/0.1.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    if (!hInternet) return "";
+
+    DWORD timeout_ms = 15000;
+    InternetSetOptionW(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+    InternetSetOptionW(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout_ms, sizeof(timeout_ms));
+
+    std::wstring wurl = win_utf8_to_wide(url);
+    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_KEEP_CONNECTION;
+    if (url.rfind("https://", 0) == 0) {
+        flags |= INTERNET_FLAG_SECURE;
+    }
+
+    HINTERNET hUrl = InternetOpenUrlW(hInternet, wurl.c_str(), L"User-Agent: VMP/0.1.1\r\n", -1, flags, 0);
+    if (!hUrl) {
+        InternetCloseHandle(hInternet);
+        return "";
+    }
+
+    DWORD status_code = 0;
+    DWORD status_sz = sizeof(status_code);
+    if (HttpQueryInfoW(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status_code, &status_sz, nullptr)) {
+        if (status_code < 200 || status_code >= 300) {
+            InternetCloseHandle(hUrl);
+            InternetCloseHandle(hInternet);
+            return "";
+        }
+    }
+
+    constexpr size_t kMaxPlaylistBytes = 64 * 1024 * 1024;
+    std::string content;
+    char buf[8192];
+    DWORD bytes_read = 0;
+    while (InternetReadFile(hUrl, buf, sizeof(buf), &bytes_read) && bytes_read > 0) {
+        if (content.size() + bytes_read > kMaxPlaylistBytes) break;
+        content.append(buf, bytes_read);
+    }
+
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInternet);
+    return content;
+}
+
+class WinLogTeeBuf : public std::streambuf {
+public:
+    WinLogTeeBuf(std::streambuf* orig, std::ofstream* file, std::mutex* mtx)
+        : orig_(orig), file_(file), mtx_(mtx) {}
+protected:
+    int overflow(int c) override {
+        if (c == EOF) return !EOF;
+        char ch = static_cast<char>(c);
+        {
+            std::lock_guard<std::mutex> lock(*mtx_);
+            if (ch == '\r') {
+                skip_cr_line_ = true;
+            } else if (file_ && file_->is_open() && written_ < kMaxBytes_) {
+                if (!skip_cr_line_) {
+                    file_->put(ch);
+                    written_++;
+                    if (ch == '\n') file_->flush();
+                } else if (ch == '\n') {
+                    skip_cr_line_ = false;
+                }
+            }
+        }
+        return orig_ ? orig_->sputc(ch) : c;
+    }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        {
+            std::lock_guard<std::mutex> lock(*mtx_);
+            if (file_ && file_->is_open() && written_ < kMaxBytes_) {
+                for (std::streamsize i = 0; i < n && written_ < kMaxBytes_; ++i) {
+                    char ch = s[i];
+                    if (ch == '\r') {
+                        skip_cr_line_ = true;
+                    } else if (!skip_cr_line_) {
+                        file_->put(ch);
+                        written_++;
+                        if (ch == '\n') file_->flush();
+                    } else if (ch == '\n') {
+                        skip_cr_line_ = false;
+                    }
+                }
+            }
+        }
+        return orig_ ? orig_->sputn(s, n) : n;
+    }
+    int sync() override {
+        std::lock_guard<std::mutex> lock(*mtx_);
+        if (file_ && file_->is_open()) file_->flush();
+        return orig_ ? orig_->pubsync() : 0;
+    }
+private:
+    std::streambuf* orig_;
+    std::ofstream* file_;
+    std::mutex* mtx_;
+    bool skip_cr_line_ = false;
+    size_t written_ = 0;
+    static constexpr size_t kMaxBytes_ = 512 * 1024;
+};
+#else
+static inline std::filesystem::path vmp_path_from_utf8(const std::string& utf8) {
+    return std::filesystem::path(utf8);
+}
+static inline std::string vmp_path_to_utf8(const std::filesystem::path& p) {
+    return p.string();
+}
 #endif
 
 static bool extract_media_metadata_and_thumb(const std::string& filepath, std::string& out_duration_str, double& out_duration_sec, std::vector<uint8_t>& out_thumb_rgb, int& out_tw, int& out_th) {
@@ -171,8 +423,9 @@ static bool extract_media_metadata_and_thumb(const std::string& filepath, std::s
 
 static std::string get_file_size_string(const std::string& path) {
     try {
-        if (!std::filesystem::exists(path)) return "N/A";
-        auto size = std::filesystem::file_size(path);
+        std::filesystem::path fp = vmp_path_from_utf8(path);
+        if (!std::filesystem::exists(fp)) return "N/A";
+        auto size = std::filesystem::file_size(fp);
         double size_mb = static_cast<double>(size) / (1024.0 * 1024.0);
         char buf[64];
         if (size_mb >= 1024.0) {
@@ -192,8 +445,9 @@ static std::string get_file_size_string(const std::string& path) {
 
 static std::string get_file_date_string(const std::string& path) {
     try {
-        if (!std::filesystem::exists(path)) return "N/A";
-        auto ftime = std::filesystem::last_write_time(path);
+        std::filesystem::path fp = vmp_path_from_utf8(path);
+        if (!std::filesystem::exists(fp)) return "N/A";
+        auto ftime = std::filesystem::last_write_time(fp);
         auto sct = std::chrono::time_point_cast<std::chrono::system_clock::duration>(ftime - decltype(ftime)::clock::now() + std::chrono::system_clock::now());
         std::time_t ctime = std::chrono::system_clock::to_time_t(sct);
         std::tm* tm = std::localtime(&ctime);
@@ -283,18 +537,18 @@ struct YouTubeVideoInfo {
 
 static std::string get_yt_resolve_script_path() {
 #ifdef _WIN32
-    char result[MAX_PATH];
-    DWORD count = GetModuleFileNameA(NULL, result, MAX_PATH);
+    wchar_t result[MAX_PATH];
+    DWORD count = GetModuleFileNameW(NULL, result, MAX_PATH);
     if (count > 0) {
-        std::filesystem::path exe_p(result);
-        auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
-        if (std::filesystem::exists(p1)) return p1.string();
-        auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
-        if (std::filesystem::exists(p2)) return p2.string();
+        std::filesystem::path exe_p(std::wstring(result, count));
+        auto p1 = exe_p.parent_path() / L"scripts" / L"vmp_yt_resolve.py";
+        if (std::filesystem::exists(p1)) return vmp_path_to_utf8(p1);
+        auto p2 = exe_p.parent_path().parent_path() / L"desktop" / L"scripts" / L"vmp_yt_resolve.py";
+        if (std::filesystem::exists(p2)) return vmp_path_to_utf8(p2);
     }
-    if (const char* appdata = std::getenv("APPDATA")) {
-        std::string p_user = std::string(appdata) + "\\vmp\\vmp_yt_resolve.py";
-        if (std::filesystem::exists(p_user)) return p_user;
+    if (const wchar_t* appdata = _wgetenv(L"APPDATA")) {
+        std::filesystem::path p_user = std::filesystem::path(appdata) / L"vmp" / L"vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_user)) return vmp_path_to_utf8(p_user);
     }
 #else
     char result[PATH_MAX];
@@ -326,7 +580,7 @@ static bool has_unsafe_url_chars(const std::string& s) {
     for (unsigned char c : s) {
         if (c == '\r' || c == '\n' || c == '\0') return true;
 #ifdef _WIN32
-        if (c == '"' || c == '%' || c == '!') return true;
+        if (c == '"') return true;
 #endif
     }
     return false;
@@ -355,8 +609,82 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
     if (yt_url.empty() || has_unsafe_url_chars(yt_url)) {
         return info;
     }
-    
+
     std::string script_path = get_yt_resolve_script_path();
+    std::string raw_output;
+
+#ifdef _WIN32
+    const std::wstring wurl = win_utf8_to_wide(yt_url);
+    const std::wstring inline_py =
+        L"import sys,subprocess,json; "
+        L"hasattr(sys.stdout,'reconfigure') and sys.stdout.reconfigure(encoding='utf-8',errors='replace'); "
+        L"u=sys.argv[1]; "
+        L"d=json.loads(subprocess.check_output(['yt-dlp','-J','--no-warnings','--',u],encoding='utf-8',errors='replace',timeout=35)); "
+        L"print('TITLE=' + str(d.get('title','YouTube Video'))); "
+        L"print('DURATION=' + str(d.get('duration',0.0))); "
+        L"fmts=d.get('formats',[]); "
+        L"a_u=next((f['url'] for it in ['140','251','250','249','139','234','233'] for f in fmts if str(f.get('format_id'))==it and f.get('url')),''); "
+        L"a_u=a_u or next((f['url'] for f in fmts if f.get('acodec')!='none' and f.get('vcodec')=='none' and f.get('url')),''); "
+        L"print('AUDIO_URL=' + a_u); "
+        L"vf=[f for f in fmts if f.get('vcodec')!='none' and f.get('url')]; "
+        L"bh={}; [bh.setdefault(f['height'],[]).append(f) for f in vf if f.get('height')]; "
+        L"[print(f\"QUALITY={('8K' if h>=4320 else '4K' if h>=2160 else '1440p' if h>=1440 else '1080p' if h>=1080 else '720p' if h>=720 else f'{h}p')}{(' ' + str(int(round(bc.get('fps') or 30))) + 'fps') if int(round(bc.get('fps') or 30))>=45 else ''}|{h}|{bc['url']}\") "
+        L"for h in sorted(bh.keys(),reverse=True) "
+        L"for bc in [max(bh[h],key=lambda x:(x.get('fps') or 30.0, 3 if (('avc1' in str(x.get('vcodec',''))) if h<=1080 else ('vp9' in str(x.get('vcodec','')) or 'vp09' in str(x.get('vcodec','')))) else 1))]]";
+
+    std::vector<std::vector<std::wstring>> launchers = {
+        { L"python3", L"-X", L"utf8" },
+        { L"python",  L"-X", L"utf8" },
+        { L"py",      L"-3", L"-X", L"utf8" }
+    };
+    for (auto cmd_args : launchers) {
+        if (!script_path.empty()) {
+            cmd_args.push_back(win_utf8_to_wide(script_path));
+            cmd_args.push_back(wurl);
+        } else {
+            cmd_args.push_back(L"-c");
+            cmd_args.push_back(inline_py);
+            cmd_args.push_back(wurl);
+        }
+        if (win_run_process_capture(cmd_args, raw_output, 40000) && raw_output.find("QUALITY=") != std::string::npos) {
+            break;
+        }
+        raw_output.clear();
+    }
+    if (raw_output.empty()) {
+        std::cerr << "[VMP YouTube] Could not resolve URL (ensure python and yt-dlp are installed)." << std::endl;
+        return info;
+    }
+    std::istringstream iss(raw_output);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (line.rfind("TITLE=", 0) == 0) {
+            info.title = line.substr(6);
+        } else if (line.rfind("DURATION=", 0) == 0) {
+            try { info.duration = std::stod(line.substr(9)); } catch (...) {}
+        } else if (line.rfind("AUDIO_URL=", 0) == 0) {
+            info.audio_url = line.substr(10);
+        } else if (line.rfind("QUALITY=", 0) == 0) {
+            std::string q_str = line.substr(8);
+            size_t p1 = q_str.find('|');
+            if (p1 != std::string::npos) {
+                size_t p2 = q_str.find('|', p1 + 1);
+                if (p2 != std::string::npos) {
+                    std::string lbl = q_str.substr(0, p1);
+                    int h = 0;
+                    try { h = std::stoi(q_str.substr(p1 + 1, p2 - p1 - 1)); } catch (...) {}
+                    std::string u = q_str.substr(p2 + 1);
+                    YouTubeQualityOption opt;
+                    opt.label = lbl;
+                    opt.height = h;
+                    opt.video_url = u;
+                    info.qualities.push_back(opt);
+                }
+            }
+        }
+    }
+#else
     std::string cmd;
     if (!script_path.empty()) {
         cmd = "python3 " + shell_quote_arg(script_path) + " " + shell_quote_arg(yt_url) + " 2>/dev/null";
@@ -418,6 +746,7 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
         }
     }
     pclose(pipe);
+#endif
 
     if (!info.qualities.empty()) {
         info.is_valid = true;
@@ -483,6 +812,9 @@ static std::vector<PlaylistChannel> parse_m3u_channels(const std::string& conten
 static std::string read_url_or_file(const std::string& path_or_url) {
     if (path_or_url.rfind("http://", 0) == 0 || path_or_url.rfind("https://", 0) == 0) {
         if (has_unsafe_url_chars(path_or_url)) return "";
+#ifdef _WIN32
+        return win_http_get(path_or_url);
+#else
         std::string cmd = "curl -s -L --max-time 15 -- " + shell_quote_arg(path_or_url) + " 2>/dev/null";
         FILE* pipe = popen(cmd.c_str(), "r");
         if (!pipe) return "";
@@ -493,8 +825,9 @@ static std::string read_url_or_file(const std::string& path_or_url) {
         }
         pclose(pipe);
         return content;
+#endif
     } else {
-        std::ifstream ifs(path_or_url);
+        std::ifstream ifs(vmp_path_from_utf8(path_or_url), std::ios::binary);
         if (!ifs) return "";
         return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
     }
@@ -535,6 +868,58 @@ static void char_callback(GLFWwindow* window, unsigned int codepoint) {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    struct WinLogGuard {
+        std::ofstream log_file;
+        std::mutex log_mtx;
+        std::streambuf* orig_cout = nullptr;
+        std::streambuf* orig_cerr = nullptr;
+        WinLogTeeBuf* cout_tee = nullptr;
+        WinLogTeeBuf* cerr_tee = nullptr;
+
+        WinLogGuard() {
+            const wchar_t* appdata = _wgetenv(L"APPDATA");
+            if (appdata && appdata[0] != L'\0') {
+                std::filesystem::path log_dir = std::filesystem::path(appdata) / L"vmp";
+                std::error_code ec;
+                std::filesystem::create_directories(log_dir, ec);
+                log_file.open(log_dir / L"vmp.log", std::ios::trunc);
+                if (log_file.is_open()) {
+                    orig_cout = std::cout.rdbuf();
+                    orig_cerr = std::cerr.rdbuf();
+                    cout_tee = new WinLogTeeBuf(orig_cout, &log_file, &log_mtx);
+                    cerr_tee = new WinLogTeeBuf(orig_cerr, &log_file, &log_mtx);
+                    std::cout.rdbuf(cout_tee);
+                    std::cerr.rdbuf(cerr_tee);
+                }
+            }
+        }
+        ~WinLogGuard() {
+            if (orig_cout) std::cout.rdbuf(orig_cout);
+            if (orig_cerr) std::cerr.rdbuf(orig_cerr);
+            delete cout_tee;
+            delete cerr_tee;
+            if (log_file.is_open()) log_file.close();
+        }
+    } win_log_guard;
+
+    std::vector<std::string> args_utf8;
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 0) {
+        args_utf8.reserve(wargc);
+        for (int i = 0; i < wargc; ++i) {
+            args_utf8.push_back(win_wide_to_utf8(wargv[i]));
+        }
+        LocalFree(wargv);
+    } else {
+        for (int i = 0; i < argc; ++i) args_utf8.emplace_back(argv[i] ? argv[i] : "");
+    }
+#else
+    std::vector<std::string> args_utf8;
+    for (int i = 0; i < argc; ++i) args_utf8.emplace_back(argv[i] ? argv[i] : "");
+#endif
+
     std::cout << "============================================================" << std::endl;
     std::cout << "      VMP ENGINE " VMP_VERSION_STRING " - Video Max Player Platform    " << std::endl;
     std::cout << "  High-Performance | Audio Sync | HDR Shaders | Telemetry   " << std::endl;
@@ -542,24 +927,28 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> playlist_files;
     std::string export_filepath = "";
-    for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
+    bool hw_accel_cli_override = false;
+    for (size_t i = 1; i < args_utf8.size(); i++) {
+        std::string arg = args_utf8[i];
         if (arg == "--export-stats") {
-            if (i + 1 < argc) {
-                export_filepath = argv[i + 1];
+            if (i + 1 < args_utf8.size()) {
+                export_filepath = args_utf8[i + 1];
                 i++;
             }
         } else if (arg == "--hw-accel") {
-            if (i + 1 < argc) {
-                std::string mode_str = argv[i + 1];
+            if (i + 1 < args_utf8.size()) {
+                std::string mode_str = args_utf8[i + 1];
                 setenv("VMP_HW_ACCEL", mode_str.c_str(), 1);
+                hw_accel_cli_override = true;
                 i++;
             }
         } else if (arg == "--no-hw" || arg == "--cpu") {
             setenv("VMP_HW_ACCEL", "cpu", 1);
             setenv("VMP_FORCE_CPU", "1", 1);
+            hw_accel_cli_override = true;
         } else if (arg == "--force-hw" || arg == "--vaapi") {
             setenv("VMP_HW_ACCEL", "vaapi", 1);
+            hw_accel_cli_override = true;
         } else if (arg == "--version" || arg == "-v") {
 #if defined(_WIN32)
             std::string platform = "Windows x64";
@@ -603,6 +992,7 @@ int main(int argc, char** argv) {
     std::string srt_filepath = "";
     std::vector<SubtitleEntry> subtitle_entries;
     bool show_subtitles = true;
+    bool auto_resume_enabled = true;
     std::string osd_notification = "";
     auto osd_notification_time = std::chrono::high_resolution_clock::now();
 
@@ -1057,7 +1447,7 @@ int main(int argc, char** argv) {
         player.start();
         
         // Check for saved resume position
-        double saved_pos = ResumeManager::get_instance().get_saved_position(current_filepath);
+        double saved_pos = auto_resume_enabled ? ResumeManager::get_instance().get_saved_position(current_filepath) : 0.0;
         if (saved_pos > 8.0) {
             player.seek_to_time(saved_pos);
             bool has_hours = (player.get_duration() >= 3600.0);
@@ -1092,19 +1482,20 @@ int main(int argc, char** argv) {
 
     auto open_folder_dialog_fn = [&]() -> std::string {
 #ifdef _WIN32
-        char path[MAX_PATH] = "";
-        BROWSEINFOA bi = { 0 };
-        bi.lpszTitle = "Select Folder with Videos - VMP Player";
+        wchar_t path[MAX_PATH] = L"";
+        BROWSEINFOW bi = { 0 };
+        bi.hwndOwner = glfwGetWin32Window(window);
+        bi.lpszTitle = L"Select Folder with Videos - VMP Player";
         bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-        LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
+        LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
         if (pidl != 0) {
-            SHGetPathFromIDListA(pidl, path);
+            BOOL ok = SHGetPathFromIDListW(pidl, path);
             IMalloc* imalloc = 0;
             if (SUCCEEDED(SHGetMalloc(&imalloc))) {
                 imalloc->Free(pidl);
                 imalloc->Release();
             }
-            return std::string(path);
+            return ok ? win_wide_to_utf8(path) : "";
         }
         return "";
 #elif defined(__APPLE__)
@@ -1130,18 +1521,18 @@ int main(int argc, char** argv) {
 
     auto open_file_dialog_fn = [&]() -> std::string {
 #ifdef _WIN32
-        char filename[MAX_PATH] = "";
-        OPENFILENAMEA ofn;
+        wchar_t filename[MAX_PATH] = L"";
+        OPENFILENAMEW ofn;
         ZeroMemory(&ofn, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = NULL;
-        ofn.lpstrFilter = "Media & Playlists\0*.mp4;*.mkv;*.webm;*.avi;*.mov;*.flv;*.ts;*.wmv;*.m4v;*.3gp;*.ogv;*.m2ts;*.m3u;*.m3u8\0All Files\0*.*\0";
+        ofn.hwndOwner = glfwGetWin32Window(window);
+        ofn.lpstrFilter = L"Media & Playlists\0*.mp4;*.mkv;*.webm;*.avi;*.mov;*.flv;*.ts;*.wmv;*.m4v;*.3gp;*.ogv;*.m2ts;*.m3u;*.m3u8\0All Files\0*.*\0";
         ofn.lpstrFile = filename;
         ofn.nMaxFile = MAX_PATH;
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
-        ofn.lpstrTitle = "Select Video / Playlist - VMP Player";
-        if (GetOpenFileNameA(&ofn)) {
-            return std::string(filename);
+        ofn.lpstrTitle = L"Select Video / Playlist - VMP Player";
+        if (GetOpenFileNameW(&ofn)) {
+            return win_wide_to_utf8(filename);
         }
         return "";
 #elif defined(__APPLE__)
@@ -1166,7 +1557,9 @@ int main(int argc, char** argv) {
     };
 
     auto open_url_dialog_fn = [&]() -> std::string {
-#ifdef __APPLE__
+#ifdef _WIN32
+        return "";
+#elif defined(__APPLE__)
         std::string res = run_dialog_cmd("osascript -e 'text returned of (display dialog \"Enter network stream URL (HTTP, HTTPS, RTSP, RTMP):\" default answer \"\" with title \"Open Network Stream - VMP Player\")' 2>/dev/null");
         if (!res.empty()) return res;
         return "";
@@ -1366,8 +1759,15 @@ int main(int argc, char** argv) {
             if (hit == 1 || hit == -1) {
                 show_about_dialog = false;
             } else if (hit == 2) {
+#ifdef _WIN32
+                ShellExecuteW(nullptr, L"open", L"https://github.com/hamzabellouch/vmp", nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__APPLE__)
+                int ret = system("open https://github.com/hamzabellouch/vmp >/dev/null 2>&1 &");
+                (void)ret;
+#else
                 int ret = system("xdg-open https://github.com/hamzabellouch/vmp >/dev/null 2>&1 &");
                 (void)ret;
+#endif
             }
             return true;
         }
@@ -1385,17 +1785,18 @@ int main(int argc, char** argv) {
         folder_media_items.clear();
         playlist_files.clear();
         try {
-            if (!std::filesystem::exists(dir_path) || !std::filesystem::is_directory(dir_path)) {
+            std::filesystem::path dir_fs = vmp_path_from_utf8(dir_path);
+            if (!std::filesystem::exists(dir_fs) || !std::filesystem::is_directory(dir_fs)) {
                 return false;
             }
-            for (const auto& entry : std::filesystem::directory_iterator(dir_path)) {
+            for (const auto& entry : std::filesystem::directory_iterator(dir_fs)) {
                 if (entry.is_regular_file()) {
-                    std::string fpath = entry.path().string();
+                    std::string fpath = vmp_path_to_utf8(entry.path());
                     if (is_video_file(fpath)) {
                         FolderMediaItem item;
                         item.filepath = fpath;
-                        item.filename = entry.path().filename().string();
-                        item.folder_name = entry.path().parent_path().filename().string();
+                        item.filename = vmp_path_to_utf8(entry.path().filename());
+                        item.folder_name = vmp_path_to_utf8(entry.path().parent_path().filename());
                         if (item.folder_name.empty()) item.folder_name = "Folder";
                         item.size_str = get_file_size_string(item.filepath);
                         item.date_str = get_file_date_string(item.filepath);
@@ -1436,8 +1837,8 @@ int main(int argc, char** argv) {
         playlist_files.clear();
 
 #ifdef _WIN32
-        const char* userprofile = std::getenv("USERPROFILE");
-        std::string home_dir = userprofile ? userprofile : "C:\\";
+        const wchar_t* userprofile = _wgetenv(L"USERPROFILE");
+        std::string home_dir = (userprofile && userprofile[0] != L'\0') ? win_wide_to_utf8(userprofile) : "C:\\";
 
         std::vector<std::string> search_roots = {
             home_dir + "\\Videos",
@@ -1467,7 +1868,7 @@ int main(int argc, char** argv) {
         std::vector<std::string> found_video_paths;
 
         auto should_skip_dir = [](const std::filesystem::path& p) -> bool {
-            std::string name = p.filename().string();
+            std::string name = vmp_path_to_utf8(p.filename());
             if (name.empty()) return false;
             if (name[0] == '.') return true;
             static const std::unordered_set<std::string> skip_names = {
@@ -1478,14 +1879,15 @@ int main(int argc, char** argv) {
 
         for (const auto& root_dir : search_roots) {
             try {
-                if (!std::filesystem::exists(root_dir) || !std::filesystem::is_directory(root_dir)) {
+                std::filesystem::path root_fs = vmp_path_from_utf8(root_dir);
+                if (!std::filesystem::exists(root_fs) || !std::filesystem::is_directory(root_fs)) {
                     continue;
                 }
 
                 bool is_home_root = (root_dir == home_dir);
                 int max_depth = is_home_root ? 2 : 4;
 
-                for (auto it = std::filesystem::recursive_directory_iterator(root_dir, std::filesystem::directory_options::skip_permission_denied);
+                for (auto it = std::filesystem::recursive_directory_iterator(root_fs, std::filesystem::directory_options::skip_permission_denied);
                      it != std::filesystem::recursive_directory_iterator(); ++it) {
                     
                     if (it.depth() > max_depth) {
@@ -1501,11 +1903,11 @@ int main(int argc, char** argv) {
                     }
 
                     if (it->is_regular_file()) {
-                        std::string fpath = it->path().string();
+                        std::string fpath = vmp_path_to_utf8(it->path());
                         if (is_video_file(fpath)) {
                             std::string canonical_str = fpath;
                             try {
-                                canonical_str = std::filesystem::canonical(it->path()).string();
+                                canonical_str = vmp_path_to_utf8(std::filesystem::canonical(it->path()));
                             } catch (...) {
                                 canonical_str = fpath;
                             }
@@ -1522,9 +1924,9 @@ int main(int argc, char** argv) {
         for (const auto& fpath : found_video_paths) {
             FolderMediaItem item;
             item.filepath = fpath;
-            std::filesystem::path p(fpath);
-            item.filename = p.filename().string();
-            item.folder_name = p.parent_path().filename().string();
+            std::filesystem::path p = vmp_path_from_utf8(fpath);
+            item.filename = vmp_path_to_utf8(p.filename());
+            item.folder_name = vmp_path_to_utf8(p.parent_path().filename());
             if (item.folder_name.empty()) item.folder_name = "Home";
             item.size_str = get_file_size_string(item.filepath);
             item.date_str = get_file_date_string(item.filepath);
@@ -1554,9 +1956,35 @@ int main(int argc, char** argv) {
         return !folder_media_items.empty();
     };
 
+    ConfigManager& config = ConfigManager::get_instance();
+    bool hdr_toggle = config.get_bool("video", "hdr_tone_mapping", false);
+    renderer.set_hdr_tone_mapping(hdr_toggle);
+    bool vsync_enabled = config.get_bool("video", "vsync", true);
+    glfwSwapInterval(vsync_enabled ? 1 : 0);
+    float initial_vol = config.get_float("audio", "volume", 1.0f);
+    player.set_volume(initial_vol);
+    if (config.get_bool("audio", "muted", false)) {
+        player.toggle_mute();
+    }
+    show_subtitles = config.get_bool("subtitles", "enabled", true);
+    double subtitle_delay_sec_init = static_cast<double>(config.get_float("subtitles", "delay_sec", 0.0f));
+    auto_resume_enabled = config.get_bool("general", "auto_resume", true);
+    if (!hw_accel_cli_override && !std::getenv("VMP_HW_ACCEL") && !std::getenv("VMP_FORCE_CPU")) {
+        std::string hw_cfg = config.get_string("video", "hw_accel", "auto");
+        for (char& c : hw_cfg) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (hw_cfg == "cpu" || hw_cfg == "none" || hw_cfg == "off" || hw_cfg == "0") {
+            player.set_hw_accel_mode(VideoPlayer::HWAccelMode::FORCE_CPU);
+        } else if (hw_cfg == "hw" || hw_cfg == "force" || hw_cfg == "d3d11va" || hw_cfg == "dxva2" || hw_cfg == "vaapi" || hw_cfg == "cuda") {
+            player.set_hw_accel_mode(VideoPlayer::HWAccelMode::FORCE_HW);
+        } else {
+            player.set_hw_accel_mode(VideoPlayer::HWAccelMode::AUTO);
+        }
+    }
+
     if (!playlist_files.empty()) {
         std::string first_arg = playlist_files[0];
-        if (std::filesystem::is_directory(first_arg)) {
+        std::error_code dir_ec;
+        if (std::filesystem::is_directory(vmp_path_from_utf8(first_arg), dir_ec)) {
             if (scan_folder_fn(first_arg)) {
                 app_state = AppState::FOLDER_GALLERY;
             } else {
@@ -1571,17 +1999,6 @@ int main(int argc, char** argv) {
         }
     } else {
         app_state = AppState::WELCOME;
-    }
-
-    ConfigManager& config = ConfigManager::get_instance();
-    bool hdr_toggle = config.get_bool("video", "hdr_tone_mapping", false);
-    renderer.set_hdr_tone_mapping(hdr_toggle);
-    bool vsync_enabled = config.get_bool("video", "vsync", true);
-    glfwSwapInterval(vsync_enabled ? 1 : 0);
-    float initial_vol = config.get_float("audio", "volume", 1.0f);
-    player.set_volume(initial_vol);
-    if (config.get_bool("audio", "muted", false)) {
-        player.toggle_mute();
     }
 
     mpris.init({
@@ -1644,7 +2061,7 @@ int main(int argc, char** argv) {
     bool z_pressed_prev = false;
     bool x_pressed_prev = false;
     bool k1_prev = false, k2_prev = false, k3_prev = false, k4_prev = false, k5_prev = false, k6_prev = false, k0_prev = false;
-    double subtitle_delay_sec = 0.0;
+    double subtitle_delay_sec = subtitle_delay_sec_init;
     bool n_pressed_prev = false;
     bool b_pressed_prev = false;
     bool esc_pressed_prev = false;
@@ -2048,7 +2465,8 @@ int main(int argc, char** argv) {
             }
         }
         for (const auto& d_path : dropped_to_process) {
-            if (std::filesystem::is_directory(d_path)) {
+            std::error_code drop_ec;
+            if (std::filesystem::is_directory(vmp_path_from_utf8(d_path), drop_ec)) {
                 if (scan_folder_fn(d_path)) {
                     gallery_scroll_y = 0.0f;
                     gallery_target_scroll_y = 0.0f;
@@ -2064,7 +2482,7 @@ int main(int argc, char** argv) {
                 }
                 if (ext == ".srt" || ext == ".ass" || ext == ".ssa") {
                     SubtitleTrack track;
-                    track.title = std::filesystem::path(d_path).filename().string();
+                    track.title = vmp_path_to_utf8(vmp_path_from_utf8(d_path).filename());
                     track.filepath = d_path;
                     track.entries = SubtitleParser::parse_file(d_path);
                     available_sub_tracks.insert(available_sub_tracks.begin(), track);
@@ -2163,6 +2581,11 @@ int main(int argc, char** argv) {
 
         // Handle Welcome Screen
         if (app_state == AppState::WELCOME) {
+            if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+                welcome_anim_initialized = false;
+                glfwWaitEvents();
+                continue;
+            }
             float welcome_dt = 0.016f;
             if (welcome_anim_initialized) {
                 welcome_dt = static_cast<float>(std::chrono::duration<double>(now - last_welcome_frame_time).count());
@@ -2326,7 +2749,14 @@ int main(int argc, char** argv) {
                 }
             }
 
-            glfwPollEvents();
+            bool welcome_animating = (welcome_pending_action > 0) ||
+                                     (std::abs(target_pill_pos - welcome_pill_pos) > 0.002f) ||
+                                     (std::abs(target_hover_boost - welcome_hover_boost) > 0.002f);
+            if (welcome_animating) {
+                glfwPollEvents();
+            } else {
+                glfwWaitEventsTimeout(show_network_dialog ? 0.05 : 0.25);
+            }
 
             bool esc_now = (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS);
             if (esc_now && !esc_pressed_prev) {
@@ -2355,6 +2785,10 @@ int main(int argc, char** argv) {
 
         // Handle Folder Media Gallery
         if (app_state == AppState::FOLDER_GALLERY) {
+            if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+                glfwWaitEvents();
+                continue;
+            }
             auto geom = ShaderRenderer::get_gallery_geometry(width, height, folder_media_items.size(), gallery_scroll_y, is_fullscreen);
 
             if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS) {
@@ -2462,7 +2896,14 @@ int main(int argc, char** argv) {
                 renderer.render_network_dialog(width, height, mx, my, network_url_input, network_input_focused, show_more_options_checked, now_sec);
             }
             glfwSwapBuffers(window);
-            glfwPollEvents();
+            bool gallery_animating = gallery_is_dragging_scrollbar ||
+                                     (std::abs(gallery_target_scroll_y - gallery_scroll_y) >= 0.5f) ||
+                                     (std::abs(g_scroll_y) > 0.01);
+            if (gallery_animating) {
+                glfwPollEvents();
+            } else {
+                glfwWaitEventsTimeout(show_network_dialog ? 0.05 : 0.25);
+            }
 
             if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
                 if (show_network_dialog) {
@@ -2717,7 +3158,8 @@ int main(int argc, char** argv) {
 
         // Periodic auto-save of current playback position every 3 seconds
         if (std::chrono::duration<double>(now - last_resume_save).count() >= 3.0) {
-            if (!playlist_files.empty() && current_file_idx < playlist_files.size()) {
+            if (!video_filename.empty() && !playlist_files.empty() && current_file_idx < playlist_files.size() &&
+                (player.get_duration() > 0.0 || player.get_current_time() > 0.0)) {
                 ResumeManager::get_instance().save_position(playlist_files[current_file_idx], player.get_current_time(), player.get_duration());
             }
             last_resume_save = now;
@@ -2845,7 +3287,13 @@ int main(int argc, char** argv) {
                     osd_notification = "Decoder: CPU Multi-Threaded Engine (AVX2)";
                 } else if (cur_hw == VideoPlayer::HWAccelMode::FORCE_CPU) {
                     player.set_hw_accel_mode(VideoPlayer::HWAccelMode::FORCE_HW);
+#ifdef _WIN32
+                    osd_notification = "Decoder: Hardware Acceleration (D3D11VA/DXVA2/CUDA)";
+#elif defined(__APPLE__)
+                    osd_notification = "Decoder: Hardware Acceleration (VideoToolbox)";
+#else
                     osd_notification = "Decoder: Hardware Acceleration (VAAPI/CUDA)";
+#endif
                 } else {
                     player.set_hw_accel_mode(VideoPlayer::HWAccelMode::AUTO);
                     osd_notification = "Decoder: AUTO (Smart Routing)";
@@ -3165,8 +3613,15 @@ int main(int argc, char** argv) {
             std::strftime(name_buf, sizeof(name_buf), "vmp_screenshot_%Y%m%d_%H%M%S.bmp", tm_now);
             
 #ifdef _WIN32
-            const char* userprofile = std::getenv("USERPROFILE");
-            std::string shot_dir = (userprofile && std::filesystem::exists(std::string(userprofile) + "\\Pictures")) ? std::string(userprofile) + "\\Pictures" : ".";
+            const wchar_t* userprofile = _wgetenv(L"USERPROFILE");
+            std::string shot_dir = ".";
+            if (userprofile && userprofile[0] != L'\0') {
+                std::filesystem::path pics = std::filesystem::path(userprofile) / L"Pictures";
+                std::error_code pic_ec;
+                if (std::filesystem::exists(pics, pic_ec)) {
+                    shot_dir = vmp_path_to_utf8(pics);
+                }
+            }
             std::string shot_path = shot_dir + "\\" + name_buf;
 #else
             const char* home = std::getenv("HOME");
@@ -3287,6 +3742,12 @@ int main(int argc, char** argv) {
             eof_handled = false;
         }
 
+        // Skip GPU rendering while minimized (keeps audio playback running smoothly)
+        if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+            glfwWaitEventsTimeout(0.016);
+            continue;
+        }
+
         auto t_loop_start = std::chrono::high_resolution_clock::now();
         player.render_current_frame(renderer, width, height, !is_fullscreen);
         auto t_render_done = std::chrono::high_resolution_clock::now();
@@ -3364,7 +3825,12 @@ int main(int argc, char** argv) {
         auto t_swap_start = std::chrono::high_resolution_clock::now();
         glfwSwapBuffers(window);
         auto t_swap_done = std::chrono::high_resolution_clock::now();
-        glfwPollEvents();
+        bool osd_fading = (inactive_sec >= 2.4 && inactive_sec <= 3.1);
+        if (player.is_paused() && !is_scrubbing && !osd_fading) {
+            glfwWaitEventsTimeout(show_network_dialog ? 0.05 : 0.04);
+        } else {
+            glfwPollEvents();
+        }
 
         if (std::chrono::duration<double>(now - last_title_update).count() >= 0.2) {
             double elapsed_sec = std::chrono::duration<double>(now - start_time_global).count();
@@ -3432,7 +3898,7 @@ int main(int argc, char** argv) {
     thumb_gen.stop();
     player.stop();
 
-    if (!playlist_files.empty() && current_file_idx < playlist_files.size()) {
+    if (app_state == AppState::PLAYING && !video_filename.empty() && !playlist_files.empty() && current_file_idx < playlist_files.size()) {
         ResumeManager::get_instance().save_position(playlist_files[current_file_idx], player.get_current_time(), player.get_duration());
     }
     ResumeManager::get_instance().flush();
@@ -3441,6 +3907,8 @@ int main(int argc, char** argv) {
     config.set_bool("audio", "muted", player.is_muted());
     config.set_bool("video", "vsync", vsync_enabled);
     config.set_bool("video", "hdr_tone_mapping", hdr_toggle);
+    config.set_bool("subtitles", "enabled", show_subtitles);
+    config.set_float("subtitles", "delay_sec", static_cast<float>(subtitle_delay_sec));
     config.save();
 
     if (!export_filepath.empty()) {

@@ -21,7 +21,7 @@
 #include <cwctype>
 
 #ifndef VMP_VERSION_STRING
-#define VMP_VERSION_STRING "v0.1.0-beta"
+#define VMP_VERSION_STRING "v0.1.1-beta"
 #endif
 
 #ifndef IDI_VMP_APP_ICON
@@ -118,10 +118,10 @@ namespace {
 
     std::wstring GetCurrentVersionW() {
         const char* ver = VMP_VERSION_STRING;
-        if (!ver) return L"0.1.0-beta";
+        if (!ver) return L"0.1.1-beta";
         if (ver[0] == 'v' || ver[0] == 'V') ver++;
         int len = MultiByteToWideChar(CP_UTF8, 0, ver, -1, nullptr, 0);
-        if (len <= 1) return L"0.1.0-beta";
+        if (len <= 1) return L"0.1.1-beta";
         std::wstring out(len - 1, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, ver, -1, &out[0], len);
         return out;
@@ -1453,7 +1453,7 @@ void Updater::OpenReleasesPage() {
 #endif
 
 #ifndef VMP_VERSION_STRING
-#define VMP_VERSION_STRING "v0.1.0-beta"
+#define VMP_VERSION_STRING "v0.1.1-beta"
 #endif
 
 namespace {

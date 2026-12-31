@@ -264,6 +264,38 @@ private:
     GLuint ui_vao = 0;
     GLuint ui_vbo = 0;
 
+    // Cached video shader uniform locations
+    GLint loc_vid_scale = -1;
+    GLint loc_vid_zoom = -1;
+    GLint loc_vid_pan = -1;
+    GLint loc_vid_format_mode = -1;
+    GLint loc_vid_enable_hdr = -1;
+    GLint loc_vid_enable_sharpness = -1;
+    GLint loc_vid_sharpness_strength = -1;
+    GLint loc_vid_tex_size = -1;
+    GLint loc_vid_brightness = -1;
+    GLint loc_vid_contrast = -1;
+    GLint loc_vid_saturation = -1;
+    GLint loc_vid_tex_y = -1;
+    GLint loc_vid_tex_u = -1;
+    GLint loc_vid_tex_v = -1;
+    GLint loc_vid_tex_uv = -1;
+
+    // Cached UI shader uniform locations
+    GLint loc_ui_screen_size = -1;
+    GLint loc_ui_tex = -1;
+    GLint loc_ui_use_tex = -1;
+    GLint loc_ui_is_circle = -1;
+    GLint loc_ui_is_ring = -1;
+    GLint loc_ui_is_radial_glow = -1;
+    GLint loc_ui_is_rounded_rect = -1;
+    GLint loc_ui_rect_size = -1;
+    GLint loc_ui_radius = -1;
+    GLint loc_ui_ring_thickness = -1;
+    GLint loc_ui_glow_falloff = -1;
+    GLint loc_ui_color = -1;
+    GLint loc_ui_alpha = -1;
+
     GLuint tex_icon_play = 0;
     GLuint tex_icon_pause = 0;
     GLuint tex_icon_replay5 = 0;

@@ -33,10 +33,16 @@ void VideoPlayer::close_file() {
         avcodec_free_context(&video_codec_ctx);
         video_codec_ctx = nullptr;
     }
+    hw_decoder.release();
+    hw_accel_active = false;
     if (audio_codec_ctx) {
         avcodec_free_context(&audio_codec_ctx);
         audio_codec_ctx = nullptr;
     }
+    if (current_frame) av_frame_unref(current_frame);
+    if (sw_frame) av_frame_unref(sw_frame);
+    if (converted_frame) av_frame_unref(converted_frame);
+    if (audio_frame) av_frame_unref(audio_frame);
     if (fmt_ctx) {
         avformat_close_input(&fmt_ctx);
         fmt_ctx = nullptr;
@@ -207,7 +213,31 @@ bool VideoPlayer::open_file(const std::string& filepath, const std::string& audi
             stats.hw_acceleration_status = "DISABLED (Multi-Threaded CPU Engine)";
         }
 
-        avcodec_open2(video_codec_ctx, v_decoder, NULL);
+        int open_err = avcodec_open2(video_codec_ctx, v_decoder, NULL);
+        if (open_err < 0 && hw_success) {
+            char errbuf[256];
+            av_strerror(open_err, errbuf, sizeof(errbuf));
+            std::cerr << "[VMP HW] Failed to open hardware decoder (" << errbuf << "), falling back to CPU." << std::endl;
+            avcodec_free_context(&video_codec_ctx);
+            hw_decoder.release();
+            hw_success = false;
+            hw_accel_active = false;
+            stats.hw_acceleration_status = "DISABLED (Multi-Threaded CPU Engine)";
+            video_codec_ctx = avcodec_alloc_context3(v_decoder);
+            if (video_codec_ctx) {
+                avcodec_parameters_to_context(video_codec_ctx, video_stream->codecpar);
+                video_codec_ctx->thread_count = 0;
+                video_codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+                open_err = avcodec_open2(video_codec_ctx, v_decoder, NULL);
+            }
+        }
+        if (open_err < 0 || !video_codec_ctx) {
+            char errbuf[256];
+            av_strerror(open_err, errbuf, sizeof(errbuf));
+            std::cerr << "[VMP Error] Failed to open video decoder '" << v_decoder->name << "': " << errbuf << std::endl;
+            close_file();
+            return false;
+        }
         stats.width = video_codec_ctx->width;
         stats.height = video_codec_ctx->height;
         stats.codec_name = v_decoder->name;
@@ -245,13 +275,18 @@ bool VideoPlayer::open_file(const std::string& filepath, const std::string& audi
             if (audio_stream_index >= 0) {
                 AVStream* audio_stream = audio_fmt_ctx->streams[audio_stream_index];
                 audio_codec_ctx = avcodec_alloc_context3(a_decoder);
-                avcodec_parameters_to_context(audio_codec_ctx, audio_stream->codecpar);
-                avcodec_open2(audio_codec_ctx, a_decoder, NULL);
-                if (audio_engine.init_audio(audio_codec_ctx)) {
-                    stats.has_audio = true;
+                if (audio_codec_ctx && avcodec_parameters_to_context(audio_codec_ctx, audio_stream->codecpar) >= 0 &&
+                    avcodec_open2(audio_codec_ctx, a_decoder, NULL) >= 0) {
+                    if (audio_engine.init_audio(audio_codec_ctx)) {
+                        stats.has_audio = true;
+                    }
+                    audio_tracks.push_back(audio_stream_index);
+                    current_audio_track_index = 0;
+                } else {
+                    std::cerr << "[VMP Warning] Failed to open secondary audio decoder." << std::endl;
+                    if (audio_codec_ctx) avcodec_free_context(&audio_codec_ctx);
+                    audio_stream_index = -1;
                 }
-                audio_tracks.push_back(audio_stream_index);
-                current_audio_track_index = 0;
             }
             if (duration_sec <= 0.0 && audio_fmt_ctx->duration != AV_NOPTS_VALUE) {
                 duration_sec = static_cast<double>(audio_fmt_ctx->duration) / AV_TIME_BASE;
@@ -278,11 +313,15 @@ bool VideoPlayer::open_file(const std::string& filepath, const std::string& audi
         if (audio_stream_index >= 0) {
             AVStream* audio_stream = fmt_ctx->streams[audio_stream_index];
             audio_codec_ctx = avcodec_alloc_context3(a_decoder);
-            avcodec_parameters_to_context(audio_codec_ctx, audio_stream->codecpar);
-            avcodec_open2(audio_codec_ctx, a_decoder, NULL);
-
-            if (audio_engine.init_audio(audio_codec_ctx)) {
-                stats.has_audio = true;
+            if (audio_codec_ctx && avcodec_parameters_to_context(audio_codec_ctx, audio_stream->codecpar) >= 0 &&
+                avcodec_open2(audio_codec_ctx, a_decoder, NULL) >= 0) {
+                if (audio_engine.init_audio(audio_codec_ctx)) {
+                    stats.has_audio = true;
+                }
+            } else {
+                std::cerr << "[VMP Warning] Failed to open audio decoder." << std::endl;
+                if (audio_codec_ctx) avcodec_free_context(&audio_codec_ctx);
+                audio_stream_index = -1;
             }
         }
     }

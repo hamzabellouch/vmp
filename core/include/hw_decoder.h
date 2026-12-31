@@ -24,9 +24,14 @@ public:
     
     // Probes supported hardware device types on current system
     std::vector<std::string> get_supported_hw_devices();
+
+    // Releases active hardware device context and unregisters codec pixel format
+    void release();
     
     enum AVHWDeviceType active_device_type = AV_HWDEVICE_TYPE_NONE;
     AVBufferRef* hw_device_ctx = nullptr;
+    AVPixelFormat active_pix_fmt = AV_PIX_FMT_NONE;
+    AVCodecContext* registered_ctx = nullptr;
 };
 
 // Callback for FFmpeg pixel format selection

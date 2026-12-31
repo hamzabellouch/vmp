@@ -5,9 +5,14 @@ import subprocess
 
 def resolve_youtube(url):
     try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
         # Run yt-dlp with json dump
         cmd = ["yt-dlp", "-J", "--no-warnings", "--flat-playlist", "--", url]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=35)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=35)
         if proc.returncode != 0:
             print(f"ERROR=yt-dlp failed: {proc.stderr.strip()}", file=sys.stderr)
             sys.exit(1)
