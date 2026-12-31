@@ -938,7 +938,9 @@ void ShaderRenderer::draw_ui_radial_glow(float cx, float cy, float radius, float
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glDisable(GL_BLEND);
     glUniform1i(glGetUniformLocation(ui_shader_program, "uIsRadialGlow"), 0);
-}GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
+}
+
+void ShaderRenderer::draw_ui_icon(GLuint tex, float x, float y, float w, float h, float r, float g, float b, float a, float ui_alpha, int win_w, int win_h) {
     if (ui_alpha <= 0.001f || !ui_shader_program || !tex || w <= 0.0f || h <= 0.0f) return;
     float vertices[] = {
         x,     y,     0.0f, 0.0f,
