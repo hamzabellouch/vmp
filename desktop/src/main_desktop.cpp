@@ -1102,29 +1102,6 @@ int main(int argc, char** argv) {
         DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &title_text_color, sizeof(title_text_color));
     };
     apply_win32_dark_titlebar(glfwGetWin32Window(window));
-
-    auto update_win32_menu_dpi = [](HWND hwnd) {
-        typedef UINT (WINAPI *GetDpiForWindowProc)(HWND);
-        static GetDpiForWindowProc pGetDpi = reinterpret_cast<GetDpiForWindowProc>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-        UINT dpi = 96;
-        if (pGetDpi && hwnd) {
-            UINT d = pGetDpi(hwnd);
-            if (d > 0) dpi = d;
-        } else if (hwnd) {
-            HDC hdc = GetDC(hwnd);
-            if (hdc) {
-                int dy = GetDeviceCaps(hdc, LOGPIXELSY);
-                if (dy > 0) dpi = static_cast<UINT>(dy);
-                ReleaseDC(hwnd, hdc);
-            }
-        }
-        ShaderRenderer::set_menu_dpi_scale(static_cast<float>(dpi) / 96.0f);
-    };
-    update_win32_menu_dpi(glfwGetWin32Window(window));
-    glfwSetWindowContentScaleCallback(window, [](GLFWwindow* /*win*/, float xscale, float yscale) {
-        ShaderRenderer::set_menu_dpi_scale(std::max(xscale, yscale));
-    });
 #endif
 
     // Set Window Icon with multiple resolutions (128, 64, 48, 32, 16)

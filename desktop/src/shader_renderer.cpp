@@ -1786,7 +1786,7 @@ WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool 
 
     geom.center_x = win_w * 0.5f;
     float usable_h = static_cast<float>(win_h) - geom.header_y;
-    geom.center_y = geom.header_y + usable_h * 0.365f;
+    geom.center_y = geom.header_y + usable_h * 0.395f;
 
     geom.outer_ring_r = 68.0f * geom.scale;
     geom.inner_ring_r = 53.0f * geom.scale;
@@ -1803,7 +1803,7 @@ WelcomeGeometry ShaderRenderer::get_welcome_geometry(int win_w, int win_h, bool 
 
     geom.dock_w = pad * 2.0f + geom.btn_open_w + seg_gap + geom.btn_folder_w + seg_gap + geom.btn_videos_w;
     geom.dock_x = geom.center_x - geom.dock_w * 0.5f;
-    geom.dock_y = geom.center_y + geom.outer_ring_r + 124.0f * geom.scale;
+    geom.dock_y = geom.center_y + 150.0f * geom.scale;
 
     geom.btn_y = geom.dock_y + pad;
     geom.btn_open_x = geom.dock_x + pad;
@@ -1872,7 +1872,7 @@ void ShaderRenderer::render_welcome_screen(int win_w, int win_h, double mouse_x,
     }
     total_title_w += tracking * 2.0f;
     float tx = geom.center_x - total_title_w * 0.5f;
-    float ty = geom.center_y + geom.outer_ring_r + 30.0f * s;
+    float ty = geom.center_y + 56.0f * s;
     for (int i = 0; i < 3; ++i) {
         draw_ui_text(letters[i], tx, ty, title_sz, 0.97f, 0.98f, 0.99f, 1.0f, 1.0f, win_w, win_h);
         tx += letter_ws[i] + tracking;
@@ -2385,24 +2385,6 @@ MenuBoxRect compute_context_root_rect(int win_w, int win_h, float ctx_x, float c
 }
 } // namespace
 
-void ShaderRenderer::set_menu_dpi_scale(float scale) {
-#ifdef _WIN32
-    float s = std::clamp(scale, 1.0f, 2.0f);
-    kMenuUiScale = s;
-    kMenuBarHeight = std::round(38.0f * s);
-    kMenuItemHeight = std::round(34.0f * s);
-    kDropdownWidth = std::round(300.0f * s);
-    kContextCardWidth = std::round(200.0f * s);
-#else
-    (void)scale;
-    kMenuUiScale = 1.0f;
-    kMenuBarHeight = 32.0f;
-    kMenuItemHeight = 30.0f;
-    kDropdownWidth = 280.0f;
-    kContextCardWidth = 185.0f;
-#endif
-}
-
 void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, double mouse_y,
                                          int active_menu_idx, float menu_alpha) {
     if (win_w <= 0 || win_h <= 0 || menu_alpha <= 0.01f) return;
@@ -2410,14 +2392,13 @@ void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, d
 
     float menu_h = kMenuBarHeight;
 #ifdef _WIN32
-    float s = kMenuUiScale;
-    float font_sz = 16.5f * s;
-    float text_y = std::round(11.0f * s);
-    float cur_x = std::round(10.0f * s);
-    float pad_x = std::round(14.0f * s);
-    float item_gap = std::round(4.0f * s);
-    float pill_pad_y = std::round(4.0f * s);
-    float pill_radius = 5.0f * s;
+    float font_sz = 16.0f;
+    float text_y = 10.0f;
+    float cur_x = 10.0f;
+    float pad_x = 13.0f;
+    float item_gap = 3.0f;
+    float pill_pad_y = 3.0f;
+    float pill_radius = 4.0f;
 #else
     float font_sz = 14.5f;
     float text_y = 9.0f;
@@ -2487,11 +2468,10 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
         const auto& item = cat.items[i];
         float it_y = box.y + 4.0f + static_cast<float>(i) * item_h;
 #ifdef _WIN32
-        float s = kMenuUiScale;
-        float item_text_y = it_y + std::round(9.0f * s);
-        float item_font_sz = 15.5f * s;
-        float shortcut_font_sz = 13.5f * s;
-        float item_pad_x = std::round(14.0f * s);
+        float item_text_y = it_y + 8.0f;
+        float item_font_sz = 15.0f;
+        float shortcut_font_sz = 13.0f;
+        float item_pad_x = 14.0f;
 #else
         float item_text_y = it_y + 8.0f;
         float item_font_sz = 14.0f;
@@ -2590,11 +2570,10 @@ void ShaderRenderer::render_vlc_context_menu(int win_w, int win_h, double mouse_
         bool is_sub_active = (static_cast<int>(i) == active_submenu_idx);
 
 #ifdef _WIN32
-        float s = kMenuUiScale;
-        float item_text_y = it_y + std::round(9.0f * s);
-        float item_font_sz = 15.5f * s;
-        float item_pad_x = std::round(14.0f * s);
-        float arrow_x = root.x + root.w - std::round(20.0f * s);
+        float item_text_y = it_y + 8.0f;
+        float item_font_sz = 15.0f;
+        float item_pad_x = 14.0f;
+        float arrow_x = root.x + root.w - 19.0f;
 #else
         float item_text_y = it_y + 8.0f;
         float item_font_sz = 14.0f;
