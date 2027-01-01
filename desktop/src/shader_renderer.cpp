@@ -1110,18 +1110,49 @@ bool ShaderRenderer::init_font_engine() {
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
     };
 #ifdef _WIN32
-    char win_dir_buf[MAX_PATH] = {0};
-    UINT win_dir_len = GetWindowsDirectoryA(win_dir_buf, MAX_PATH);
-    std::string fonts_dir = (win_dir_len > 0) ? (std::string(win_dir_buf, win_dir_len) + "\\Fonts\\") : "C:\\Windows\\Fonts\\";
-    const std::string win_fallbacks[] = {
-        fonts_dir + "segoeui.ttf",
-        fonts_dir + "tahoma.ttf",
-        fonts_dir + "arial.ttf",
-        fonts_dir + "arabtype.ttf"
+    wchar_t win_dir_buf[MAX_PATH] = {0};
+    UINT win_dir_len = GetWindowsDirectoryW(win_dir_buf, MAX_PATH);
+    std::filesystem::path fonts_dir = (win_dir_len > 0 && win_dir_len < MAX_PATH)
+        ? (std::filesystem::path(std::wstring(win_dir_buf, win_dir_len)) / L"Fonts")
+        : std::filesystem::path(L"C:\\Windows\\Fonts");
+    const std::wstring win_fallbacks[] = {
+        L"segoeui.ttf",
+        L"tahoma.ttf",
+        L"arial.ttf",
+        L"arabtype.ttf"
     };
-    for (const auto& path : win_fallbacks) {
+    for (const auto& fname : win_fallbacks) {
+        std::filesystem::path fpath = fonts_dir / fname;
+        std::ifstream fstream(fpath, std::ios::binary | std::ios::ate);
+        if (!fstream.is_open()) continue;
+        std::streamsize fsize = fstream.tellg();
+        if (fsize <= 0 || fsize > 64 * 1024 * 1024) continue;
+        fstream.seekg(0, std::ios::beg);
+        fallback_font_data.resize(static_cast<size_t>(fsize));
+        if (!fstream.read(reinterpret_cast<char*>(fallback_font_data.data()), fsize)) {
+            fallback_font_data.clear();
+            continue;
+        }
         FT_Face fb = nullptr;
-        if (FT_New_Face(ft, path.c_str(), 0, &fb) == 0) {
+        if (FT_New_Memory_Face(ft, fallback_font_data.data(), static_cast<FT_Long>(fallback_font_data.size()), 0, &fb) == 0) {
+            ft_fallback_face = fb;
+            FT_Select_Charmap(fb, FT_ENCODING_UNICODE);
+            break;
+        }
+        fallback_font_data.clear();
+    }
+    (void)fallback_paths;
+#elif defined(__APPLE__)
+    const char* mac_fallbacks[] = {
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc"
+    };
+    for (const char* path : mac_fallbacks) {
+        FT_Face fb = nullptr;
+        if (FT_New_Face(ft, path, 0, &fb) == 0) {
             ft_fallback_face = fb;
             FT_Select_Charmap(fb, FT_ENCODING_UNICODE);
             break;
@@ -1159,6 +1190,10 @@ void ShaderRenderer::cleanup_font_engine() {
         FT_Done_Face(static_cast<FT_Face>(ft_fallback_face));
         ft_fallback_face = nullptr;
     }
+#ifdef _WIN32
+    fallback_font_data.clear();
+    fallback_font_data.shrink_to_fit();
+#endif
     if (ft_library) {
         FT_Done_FreeType(static_cast<FT_Library>(ft_library));
         ft_library = nullptr;
@@ -1381,7 +1416,7 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
     // 0. Render OSD Notification Pill (always visible, does not fade with OSD)
     if (!osd_notification.empty()) {
         float note_font_sz = 14.0f;
-        float note_y = is_fullscreen ? 16.0f : 36.0f;
+        float note_y = is_fullscreen ? 16.0f : (kMenuBarHeight + 4.0f);
         float note_x = 68.0f; // Shifted right so it NEVER overlaps with the top-left back button
 
         float note_w = get_text_width(osd_notification, note_font_sz);
@@ -1421,7 +1456,7 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
     {
         float back_btn_sz = 30.0f;
         float back_btn_x = 20.0f;
-        float back_btn_y = is_fullscreen ? 16.0f : 36.0f;
+        float back_btn_y = is_fullscreen ? 16.0f : (kMenuBarHeight + 4.0f);
 
         if (show_back_btn) {
             bool back_hover = (mouse_x >= back_btn_x - 6.0f && mouse_x <= back_btn_x + back_btn_sz + 6.0f &&
@@ -1642,7 +1677,7 @@ void ShaderRenderer::render_ui_overlay(int win_w, int win_h, double current_sec,
         float pop_w = 420.0f;
         float pop_h = 240.0f;
         float pop_x = std::max(20.0f, win_w - pop_w - 20.0f);
-        float pop_y = (is_fullscreen ? 16.0f : 36.0f) + 34.0f + 10.0f;
+        float pop_y = (is_fullscreen ? 16.0f : (kMenuBarHeight + 4.0f)) + 34.0f + 10.0f;
 
         // Dark translucent rounded card fill
         draw_ui_rounded_rect(pop_x, pop_y, pop_w, pop_h, 20.0f, 0.04f, 0.07f, 0.14f, 0.94f, pop_alpha, win_w, win_h);
@@ -2350,22 +2385,53 @@ MenuBoxRect compute_context_root_rect(int win_w, int win_h, float ctx_x, float c
 }
 } // namespace
 
+void ShaderRenderer::set_menu_dpi_scale(float scale) {
+#ifdef _WIN32
+    float s = std::clamp(scale, 1.0f, 2.0f);
+    kMenuUiScale = s;
+    kMenuBarHeight = std::round(38.0f * s);
+    kMenuItemHeight = std::round(34.0f * s);
+    kDropdownWidth = std::round(300.0f * s);
+    kContextCardWidth = std::round(200.0f * s);
+#else
+    (void)scale;
+    kMenuUiScale = 1.0f;
+    kMenuBarHeight = 32.0f;
+    kMenuItemHeight = 30.0f;
+    kDropdownWidth = 280.0f;
+    kContextCardWidth = 185.0f;
+#endif
+}
+
 void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, double mouse_y,
                                          int active_menu_idx, float menu_alpha) {
     if (win_w <= 0 || win_h <= 0 || menu_alpha <= 0.01f) return;
     init_vlc_menus();
 
     float menu_h = kMenuBarHeight;
+#ifdef _WIN32
+    float s = kMenuUiScale;
+    float font_sz = 16.5f * s;
+    float text_y = std::round(11.0f * s);
+    float cur_x = std::round(10.0f * s);
+    float pad_x = std::round(14.0f * s);
+    float item_gap = std::round(4.0f * s);
+    float pill_pad_y = std::round(4.0f * s);
+    float pill_radius = 5.0f * s;
+#else
     float font_sz = 14.5f;
+    float text_y = 9.0f;
+    float cur_x = 8.0f;
+    float pad_x = 12.0f;
+    float item_gap = 2.0f;
+    float pill_pad_y = 3.0f;
+    float pill_radius = 4.0f;
+#endif
 
     // Midnight Navy menu bar (#1A212D / RGB 26, 33, 45) matching Zero and Windows dark titlebar
     draw_ui_rect(0, 0, static_cast<float>(win_w), menu_h, 0.102f, 0.129f, 0.176f, 1.0f, menu_alpha, win_w, win_h);
     // Subtle Midnight border (#283548 / RGB 40, 53, 72) separating menu bar from viewport
     draw_ui_rect(0, menu_h - 1.0f, static_cast<float>(win_w), 1.0f, 0.157f, 0.208f, 0.282f, 0.85f, menu_alpha, win_w, win_h);
-
-    float text_y = 9.0f;
-    float cur_x = 8.0f;
-    float pad_x = 12.0f;
 
     for (size_t i = 0; i < vlc_menus.size(); ++i) {
         auto& cat = vlc_menus[i];
@@ -2379,13 +2445,13 @@ void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, d
 
         if (is_active) {
             // Active menu pill (#0078D7 Windows Accent Blue)
-            draw_ui_rounded_rect(cat.x, 3.0f, cat.width, menu_h - 6.0f, 4.0f,
+            draw_ui_rounded_rect(cat.x, pill_pad_y, cat.width, menu_h - pill_pad_y * 2.0f, pill_radius,
                                  0.0f, 0.471f, 0.843f, 0.85f, menu_alpha, win_w, win_h);
             draw_ui_text(cat.title, cat.x + pad_x, text_y, font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
         } else if (is_hovered) {
             // Hover pill (#2C3A50)
-            draw_ui_rounded_rect(cat.x, 3.0f, cat.width, menu_h - 6.0f, 4.0f,
+            draw_ui_rounded_rect(cat.x, pill_pad_y, cat.width, menu_h - pill_pad_y * 2.0f, pill_radius,
                                  0.173f, 0.227f, 0.314f, 0.90f, menu_alpha, win_w, win_h);
             draw_ui_text(cat.title, cat.x + pad_x, text_y, font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, menu_alpha, win_w, win_h);
@@ -2395,7 +2461,7 @@ void ShaderRenderer::render_vlc_menu_bar(int win_w, int win_h, double mouse_x, d
                          0.886f, 0.910f, 0.941f, 0.98f, menu_alpha, win_w, win_h);
         }
 
-        cur_x += cat.width + 2.0f;
+        cur_x += cat.width + item_gap;
     }
 }
 
@@ -2420,7 +2486,18 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
     for (size_t i = 0; i < cat.items.size(); ++i) {
         const auto& item = cat.items[i];
         float it_y = box.y + 4.0f + static_cast<float>(i) * item_h;
+#ifdef _WIN32
+        float s = kMenuUiScale;
+        float item_text_y = it_y + std::round(9.0f * s);
+        float item_font_sz = 15.5f * s;
+        float shortcut_font_sz = 13.5f * s;
+        float item_pad_x = std::round(14.0f * s);
+#else
         float item_text_y = it_y + 8.0f;
+        float item_font_sz = 14.0f;
+        float shortcut_font_sz = 12.5f;
+        float item_pad_x = 14.0f;
+#endif
 
         bool it_hover = (mouse_x >= box.x + 2.0f && mouse_x <= box.x + box.w - 2.0f &&
                          mouse_y >= it_y && mouse_y < it_y + item_h);
@@ -2428,17 +2505,17 @@ void ShaderRenderer::render_vlc_dropdown(int win_w, int win_h, double mouse_x, d
         if (it_hover) {
             draw_ui_rounded_rect(box.x + 3.0f, it_y + 1.0f, box.w - 6.0f, item_h - 2.0f, 4.0f,
                                  0.0f, 0.471f, 0.843f, 0.88f, 1.0f, win_w, win_h);
-            draw_ui_text(item.label, box.x + 14.0f, item_text_y, 14.0f,
+            draw_ui_text(item.label, box.x + item_pad_x, item_text_y, item_font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(item.label, box.x + 14.0f, item_text_y, 14.0f,
+            draw_ui_text(item.label, box.x + item_pad_x, item_text_y, item_font_sz,
                          0.886f, 0.910f, 0.941f, 0.98f, 1.0f, win_w, win_h);
         }
 
         if (!item.shortcut.empty()) {
-            float sc_w = get_text_width(item.shortcut, 12.5f);
-            float sc_x = box.x + box.w - sc_w - 14.0f;
-            draw_ui_text(item.shortcut, sc_x, item_text_y + 1.0f, 12.5f,
+            float sc_w = get_text_width(item.shortcut, shortcut_font_sz);
+            float sc_x = box.x + box.w - sc_w - item_pad_x;
+            draw_ui_text(item.shortcut, sc_x, item_text_y + 1.0f, shortcut_font_sz,
                          it_hover ? 0.92f : 0.553f, it_hover ? 0.95f : 0.608f, it_hover ? 1.0f : 0.690f, 0.95f, 1.0f, win_w, win_h);
         }
     }
@@ -2512,18 +2589,29 @@ void ShaderRenderer::render_vlc_context_menu(int win_w, int win_h, double mouse_
                          mouse_y >= it_y && mouse_y < it_y + item_h);
         bool is_sub_active = (static_cast<int>(i) == active_submenu_idx);
 
+#ifdef _WIN32
+        float s = kMenuUiScale;
+        float item_text_y = it_y + std::round(9.0f * s);
+        float item_font_sz = 15.5f * s;
+        float item_pad_x = std::round(14.0f * s);
+        float arrow_x = root.x + root.w - std::round(20.0f * s);
+#else
         float item_text_y = it_y + 8.0f;
+        float item_font_sz = 14.0f;
+        float item_pad_x = 14.0f;
+        float arrow_x = root.x + root.w - 18.0f;
+#endif
         if (it_hover || is_sub_active) {
             draw_ui_rounded_rect(root.x + 3.0f, it_y + 1.0f, root.w - 6.0f, item_h - 2.0f, 4.0f,
                                  0.0f, 0.471f, 0.843f, 0.88f, 1.0f, win_w, win_h);
-            draw_ui_text(vlc_menus[i].title, root.x + 14.0f, item_text_y, 14.0f,
+            draw_ui_text(vlc_menus[i].title, root.x + item_pad_x, item_text_y, item_font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root.x + root.w - 18.0f, item_text_y, 14.0f,
+            draw_ui_text(">", arrow_x, item_text_y, item_font_sz,
                          1.0f, 1.0f, 1.0f, 1.0f, 1.0f, win_w, win_h);
         } else {
-            draw_ui_text(vlc_menus[i].title, root.x + 14.0f, item_text_y, 14.0f,
+            draw_ui_text(vlc_menus[i].title, root.x + item_pad_x, item_text_y, item_font_sz,
                          0.886f, 0.910f, 0.941f, 0.98f, 1.0f, win_w, win_h);
-            draw_ui_text(">", root.x + root.w - 18.0f, item_text_y, 14.0f,
+            draw_ui_text(">", arrow_x, item_text_y, item_font_sz,
                          0.553f, 0.608f, 0.690f, 0.90f, 1.0f, win_w, win_h);
         }
     }
@@ -3069,7 +3157,7 @@ void ShaderRenderer::render_quality_menu(int win_w, int win_h, double mouse_x, d
     if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
         menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
     }
-    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+    float menu_y = std::max(kMenuBarHeight + 8.0f, q_btn_y - menu_h - 10.0f);
 
     // Outer subtle cyan border
     draw_ui_rounded_rect(menu_x, menu_y, menu_w, menu_h, 8.0f, 0.0f, 0.85f, 1.0f, 0.35f, 1.0f, win_w, win_h);
@@ -3133,7 +3221,7 @@ int ShaderRenderer::hit_test_quality_menu(int win_w, int win_h, double mouse_x, 
     if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
         menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
     }
-    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+    float menu_y = std::max(kMenuBarHeight + 8.0f, q_btn_y - menu_h - 10.0f);
 
     if (mouse_x < menu_x + 6.0f || mouse_x > menu_x + menu_w - 6.0f) return -1;
     for (size_t i = 0; i < options_count; i++) {
@@ -3163,7 +3251,7 @@ bool ShaderRenderer::is_mouse_inside_quality_menu(int win_w, int win_h, double m
     if (menu_x + menu_w > static_cast<float>(win_w) - 10.0f) {
         menu_x = static_cast<float>(win_w) - menu_w - 10.0f;
     }
-    float menu_y = std::max(40.0f, q_btn_y - menu_h - 10.0f);
+    float menu_y = std::max(kMenuBarHeight + 8.0f, q_btn_y - menu_h - 10.0f);
 
     return (mouse_x >= menu_x && mouse_x <= menu_x + menu_w &&
             mouse_y >= menu_y && mouse_y <= menu_y + menu_h);
@@ -3176,7 +3264,7 @@ void ShaderRenderer::render_playlist_panel(int win_w, int win_h, double mouse_x,
     if (win_w <= 0 || win_h <= 0 || channels.empty()) return;
 
     float panel_w = std::min(360.0f, static_cast<float>(win_w) * 0.42f);
-    float panel_y = is_fullscreen ? 14.0f : 38.0f;
+    float panel_y = is_fullscreen ? 14.0f : (kMenuBarHeight + 6.0f);
     float panel_h = static_cast<float>(win_h) - panel_y - 52.0f;
     float panel_x = static_cast<float>(win_w) - panel_w - 12.0f;
 
@@ -3323,7 +3411,7 @@ int ShaderRenderer::hit_test_playlist_panel(int win_w, int win_h, double mouse_x
     if (win_w <= 0 || win_h <= 0 || channels.empty()) return -1;
 
     float panel_w = std::min(360.0f, static_cast<float>(win_w) * 0.42f);
-    float panel_y = is_fullscreen ? 14.0f : 38.0f;
+    float panel_y = is_fullscreen ? 14.0f : (kMenuBarHeight + 6.0f);
     float panel_h = static_cast<float>(win_h) - panel_y - 52.0f;
     float panel_x = static_cast<float>(win_w) - panel_w - 12.0f;
 

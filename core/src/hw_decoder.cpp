@@ -137,6 +137,11 @@ bool HardwareDecoder::init_hardware_context(AVCodecContext* codec_ctx, enum AVHW
 
     active_device_type = type;
     
+    if (!codec_ctx || !codec_ctx->codec) {
+        release();
+        return false;
+    }
+
     // Find hardware pixel format for this config
     for (int i = 0;; i++) {
         const AVCodecHWConfig* config = avcodec_get_hw_config(codec_ctx->codec, i);
@@ -153,6 +158,9 @@ bool HardwareDecoder::init_hardware_context(AVCodecContext* codec_ctx, enum AVHW
             {
                 std::lock_guard<std::mutex> lock(g_hw_fmt_mutex);
                 g_hw_pix_fmt_map[codec_ctx] = active_pix_fmt;
+            }
+            if (codec_ctx->hw_device_ctx) {
+                av_buffer_unref(&codec_ctx->hw_device_ctx);
             }
             codec_ctx->hw_device_ctx = av_buffer_ref(hw_device_ctx);
             codec_ctx->get_format = get_hw_format;

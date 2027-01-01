@@ -21,6 +21,6 @@
     <binary>VMP</binary>
   </provides>
   <releases>
-    <release version="0.1.1-beta" date="2026-12-31" />
+    <release version="0.1.2-beta" date="2027-01-01" />
   </releases>
 </component>

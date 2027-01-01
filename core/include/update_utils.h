@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -449,14 +450,25 @@ inline int run_exec(const std::vector<std::string>& args, std::string* stdout_ou
         stdout_out->clear();
         char buf[4096];
         ssize_t n;
-        while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
-            stdout_out->append(buf, static_cast<size_t>(n));
+        while (true) {
+            n = read(pipefd[0], buf, sizeof(buf));
+            if (n > 0) {
+                stdout_out->append(buf, static_cast<size_t>(n));
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
         }
         close(pipefd[0]);
     }
 
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) return -1;
+    pid_t wr;
+    do {
+        wr = waitpid(pid, &status, 0);
+    } while (wr < 0 && errno == EINTR);
+    if (wr < 0) return -1;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return -1;
 }
@@ -464,8 +476,13 @@ inline int run_exec(const std::vector<std::string>& args, std::string* stdout_ou
 inline void spawn_detached(const std::vector<std::string>& args, bool clear_appimage_env = false) {
     if (args.empty()) return;
     pid_t pid = fork();
+    if (pid < 0) return;
     if (pid == 0) {
         setsid();
+        pid_t grand = fork();
+        if (grand != 0) {
+            _exit(0);
+        }
         if (clear_appimage_env) {
             unsetenv("APPDIR");
             unsetenv("APPIMAGE");
@@ -486,6 +503,8 @@ inline void spawn_detached(const std::vector<std::string>& args, bool clear_appi
         execvp(argv[0], argv.data());
         _exit(127);
     }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 }
 
 inline std::string make_temp_dir(const char* prefix = "/tmp/vmp-update-XXXXXX") {

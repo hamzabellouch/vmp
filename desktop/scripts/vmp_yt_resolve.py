@@ -12,7 +12,16 @@ def resolve_youtube(url):
 
         # Run yt-dlp with json dump
         cmd = ["yt-dlp", "-J", "--no-warnings", "--flat-playlist", "--", url]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", timeout=35)
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=35,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if proc.returncode != 0:
             print(f"ERROR=yt-dlp failed: {proc.stderr.strip()}", file=sys.stderr)
             sys.exit(1)

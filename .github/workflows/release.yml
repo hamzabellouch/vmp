@@ -37,9 +37,9 @@ jobs:
         with:
           name: vmp-linux-x86_64
           path: |
-            dist/VMP-*-Linux-x86_64.deb
+            dist/VMP-*-Linux-Setup.deb
             dist/VMP-*-Linux-x86_64.tar.gz
-            dist/VMP-*-Linux-x86_64.AppImage
+            dist/VMP-*-Linux-Portable.AppImage
 
       - name: Upload Linux CLI Binary
         uses: actions/upload-artifact@v7
@@ -161,7 +161,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 2. Package Portable Windows Release (direct standalone .exe, no .zip)
-          Copy-Item build\desktop\VMP.exe "dist\VMP-v0.1.1-beta-Windows-Portable.exe" -Force
+          Copy-Item build\desktop\VMP.exe "dist\VMP-v0.1.2-beta-Windows-Portable.exe" -Force
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v7
@@ -179,7 +179,7 @@ jobs:
           retention-days: 1
 
   build-macos:
-    name: Build macOS Binaries (CLI, Desktop .app & .dmg)
+    name: Build macOS Binaries (CLI, Desktop .dmg & .pkg)
     runs-on: macos-15
     steps:
       - name: Check out repository
@@ -198,7 +198,7 @@ jobs:
             brew install "${to_install[@]}"
           fi
 
-      - name: Build and Package macOS (Standard & Portable)
+      - name: Build and Package macOS (Portable .dmg & Setup .pkg)
         run: |
           chmod +x scripts/package_macos.sh
           ./scripts/package_macos.sh
@@ -208,8 +208,8 @@ jobs:
         with:
           name: vmp-macos-arm64
           path: |
-            dist/VMP-*-macOS-*.dmg
-            dist/VMP-*-macOS-Portable.zip
+            dist/VMP-*-macOS-Portable.dmg
+            dist/VMP-*-macOS-Setup.pkg
 
       - name: Upload macOS CLI Binary
         uses: actions/upload-artifact@v7
@@ -231,21 +231,34 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Verify Exactly 7 Release Assets
+      - name: Verify 7 Binaries and Generate SHA256SUMS.txt
         run: |
-          echo "=== Release artifacts ==="
+          echo "=== Downloaded binary artifacts ==="
           ls -lh release-artifacts/
           count=$(find release-artifacts -maxdepth 1 -type f | wc -l)
-          echo "Total asset count: $count"
+          echo "Binary asset count: $count"
           if [ "$count" -ne 7 ]; then
-            echo "ERROR: Expected exactly 7 release assets, found $count" >&2
+            echo "ERROR: Expected exactly 7 binary release assets, found $count" >&2
+            exit 1
+          fi
+          rm -f release-artifacts/SHA256SUMS.txt
+          (
+            cd release-artifacts
+            LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs -r -d '\n' sha256sum > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          echo "=== Generated SHA256SUMS.txt ==="
+          cat release-artifacts/SHA256SUMS.txt
+          total=$(find release-artifacts -maxdepth 1 -type f | wc -l)
+          if [ "$total" -ne 8 ]; then
+            echo "ERROR: Expected exactly 8 release assets (7 binaries + SHA256SUMS.txt), found $total" >&2
             exit 1
           fi
 
       - name: Create Release and Upload Assets
         uses: softprops/action-gh-release@v3
         with:
-          name: "VMP v0.1.1-beta"
+          name: "VMP v0.1.2-beta"
           files: release-artifacts/*
           draft: false
           prerelease: false

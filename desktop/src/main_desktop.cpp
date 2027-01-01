@@ -20,8 +20,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 #include <wininet.h>
 #include <dwmapi.h>
@@ -35,6 +37,9 @@
 #endif
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 #include "video_player.h"
@@ -190,6 +195,7 @@ static bool win_run_process_capture(const std::vector<std::wstring>& args, std::
         if (GetTickCount64() >= deadline) {
             timed_out = true;
             TerminateProcess(pi.hProcess, 1);
+            WaitForSingleObject(pi.hProcess, 1000);
             break;
         }
     }
@@ -203,7 +209,7 @@ static bool win_run_process_capture(const std::vector<std::wstring>& args, std::
 }
 
 static std::string win_http_get(const std::string& url) {
-    HINTERNET hInternet = InternetOpenW(L"VMP/0.1.1", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    HINTERNET hInternet = InternetOpenW(L"VMP/0.1.2", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     if (!hInternet) return "";
 
     DWORD timeout_ms = 15000;
@@ -216,7 +222,7 @@ static std::string win_http_get(const std::string& url) {
         flags |= INTERNET_FLAG_SECURE;
     }
 
-    HINTERNET hUrl = InternetOpenUrlW(hInternet, wurl.c_str(), L"User-Agent: VMP/0.1.1\r\n", -1, flags, 0);
+    HINTERNET hUrl = InternetOpenUrlW(hInternet, wurl.c_str(), L"User-Agent: VMP/0.1.2\r\n", -1, flags, 0);
     if (!hUrl) {
         InternetCloseHandle(hInternet);
         return "";
@@ -236,14 +242,15 @@ static std::string win_http_get(const std::string& url) {
     std::string content;
     char buf[8192];
     DWORD bytes_read = 0;
-    while (InternetReadFile(hUrl, buf, sizeof(buf), &bytes_read) && bytes_read > 0) {
+    BOOL read_ok = FALSE;
+    while ((read_ok = InternetReadFile(hUrl, buf, sizeof(buf), &bytes_read)) != FALSE && bytes_read > 0) {
         if (content.size() + bytes_read > kMaxPlaylistBytes) break;
         content.append(buf, bytes_read);
     }
 
     InternetCloseHandle(hUrl);
     InternetCloseHandle(hInternet);
-    return content;
+    return read_ok ? content : "";
 }
 
 class WinLogTeeBuf : public std::streambuf {
@@ -550,26 +557,65 @@ static std::string get_yt_resolve_script_path() {
         std::filesystem::path p_user = std::filesystem::path(appdata) / L"vmp" / L"vmp_yt_resolve.py";
         if (std::filesystem::exists(p_user)) return vmp_path_to_utf8(p_user);
     }
-#else
-    char result[PATH_MAX];
-    ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
-    if (count > 0) {
-        std::filesystem::path exe_p(std::string(result, count));
-        auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
-        if (std::filesystem::exists(p1)) return p1.string();
-        auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
-        if (std::filesystem::exists(p2)) return p2.string();
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::error_code yt_ec;
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(&buf[0], &size) == 0) {
+            std::filesystem::path exe_p(buf.c_str());
+            auto canon = std::filesystem::canonical(exe_p, yt_ec);
+            if (!yt_ec) exe_p = canon;
+            yt_ec.clear();
+            // Inside VMP.app/Contents/MacOS/VMP -> VMP.app/Contents/scripts/vmp_yt_resolve.py
+            auto p_bundle = exe_p.parent_path().parent_path() / "scripts" / "vmp_yt_resolve.py";
+            if (std::filesystem::exists(p_bundle, yt_ec) && !yt_ec) return p_bundle.string();
+            yt_ec.clear();
+            auto p_res = exe_p.parent_path().parent_path() / "Resources" / "vmp_yt_resolve.py";
+            if (std::filesystem::exists(p_res, yt_ec) && !yt_ec) return p_res.string();
+            yt_ec.clear();
+            auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
+            if (std::filesystem::exists(p1, yt_ec) && !yt_ec) return p1.string();
+            yt_ec.clear();
+            auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
+            if (std::filesystem::exists(p2, yt_ec) && !yt_ec) return p2.string();
+            yt_ec.clear();
+        }
     }
     if (const char* home = std::getenv("HOME")) {
         std::string p_user = std::string(home) + "/.local/share/vmp/vmp_yt_resolve.py";
-        if (std::filesystem::exists(p_user)) return p_user;
+        if (std::filesystem::exists(p_user, yt_ec) && !yt_ec) return p_user;
+        yt_ec.clear();
         std::string p_bin = std::string(home) + "/.local/bin/vmp_yt_resolve.py";
-        if (std::filesystem::exists(p_bin)) return p_bin;
+        if (std::filesystem::exists(p_bin, yt_ec) && !yt_ec) return p_bin;
     }
-    if (std::filesystem::exists("/usr/local/share/vmp/vmp_yt_resolve.py")) {
+#else
+    char result[PATH_MAX];
+    ssize_t count = readlink("/proc/self/exe", result, sizeof(result) - 1);
+    std::error_code yt_ec;
+    if (count > 0 && count < static_cast<ssize_t>(sizeof(result) - 1)) {
+        std::filesystem::path exe_p(std::string(result, static_cast<size_t>(count)));
+        auto p1 = exe_p.parent_path() / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p1, yt_ec) && !yt_ec) return p1.string();
+        yt_ec.clear();
+        auto p2 = exe_p.parent_path().parent_path() / "desktop" / "scripts" / "vmp_yt_resolve.py";
+        if (std::filesystem::exists(p2, yt_ec) && !yt_ec) return p2.string();
+        yt_ec.clear();
+    }
+    if (const char* home = std::getenv("HOME")) {
+        std::string p_user = std::string(home) + "/.local/share/vmp/vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_user, yt_ec) && !yt_ec) return p_user;
+        yt_ec.clear();
+        std::string p_bin = std::string(home) + "/.local/bin/vmp_yt_resolve.py";
+        if (std::filesystem::exists(p_bin, yt_ec) && !yt_ec) return p_bin;
+        yt_ec.clear();
+    }
+    if (std::filesystem::exists("/usr/local/share/vmp/vmp_yt_resolve.py", yt_ec) && !yt_ec) {
         return "/usr/local/share/vmp/vmp_yt_resolve.py";
     }
-    if (std::filesystem::exists("/usr/share/vmp/vmp_yt_resolve.py")) {
+    yt_ec.clear();
+    if (std::filesystem::exists("/usr/share/vmp/vmp_yt_resolve.py", yt_ec) && !yt_ec) {
         return "/usr/share/vmp/vmp_yt_resolve.py";
     }
 #endif
@@ -619,7 +665,7 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
         L"import sys,subprocess,json; "
         L"hasattr(sys.stdout,'reconfigure') and sys.stdout.reconfigure(encoding='utf-8',errors='replace'); "
         L"u=sys.argv[1]; "
-        L"d=json.loads(subprocess.check_output(['yt-dlp','-J','--no-warnings','--',u],encoding='utf-8',errors='replace',timeout=35)); "
+        L"d=json.loads(subprocess.check_output(['yt-dlp','-J','--no-warnings','--',u],encoding='utf-8',errors='replace',timeout=35,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))); "
         L"print('TITLE=' + str(d.get('title','YouTube Video'))); "
         L"print('DURATION=' + str(d.get('duration',0.0))); "
         L"fmts=d.get('formats',[]); "
@@ -627,6 +673,7 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
         L"a_u=a_u or next((f['url'] for f in fmts if f.get('acodec')!='none' and f.get('vcodec')=='none' and f.get('url')),''); "
         L"print('AUDIO_URL=' + a_u); "
         L"vf=[f for f in fmts if f.get('vcodec')!='none' and f.get('url')]; "
+        L"vf and print('QUALITY=Auto|0|' + vf[-1]['url']); "
         L"bh={}; [bh.setdefault(f['height'],[]).append(f) for f in vf if f.get('height')]; "
         L"[print(f\"QUALITY={('8K' if h>=4320 else '4K' if h>=2160 else '1440p' if h>=1440 else '1080p' if h>=1080 else '720p' if h>=720 else f'{h}p')}{(' ' + str(int(round(bc.get('fps') or 30))) + 'fps') if int(round(bc.get('fps') or 30))>=45 else ''}|{h}|{bc['url']}\") "
         L"for h in sorted(bh.keys(),reverse=True) "
@@ -698,6 +745,7 @@ static YouTubeVideoInfo resolve_youtube_stream(const std::string& yt_url) {
               "  if a_u: break\n"
               "print(\"AUDIO_URL=\" + a_u); "
               "vf=[f for f in d.get(\"formats\",[]) if f.get(\"vcodec\")!=\"none\" and f.get(\"url\")]; "
+              "if vf: print(\"QUALITY=Auto|0|\" + vf[-1][\"url\"]); "
               "bh={}; "
               "for f in vf: "
               "  h=f.get(\"height\"); "
@@ -946,7 +994,14 @@ int main(int argc, char** argv) {
             setenv("VMP_HW_ACCEL", "cpu", 1);
             setenv("VMP_FORCE_CPU", "1", 1);
             hw_accel_cli_override = true;
-        } else if (arg == "--force-hw" || arg == "--vaapi") {
+        } else if (arg == "--force-hw") {
+#if defined(_WIN32) || defined(__APPLE__)
+            setenv("VMP_HW_ACCEL", "hw", 1);
+#else
+            setenv("VMP_HW_ACCEL", "vaapi", 1);
+#endif
+            hw_accel_cli_override = true;
+        } else if (arg == "--vaapi") {
             setenv("VMP_HW_ACCEL", "vaapi", 1);
             hw_accel_cli_override = true;
         } else if (arg == "--version" || arg == "-v") {
@@ -967,7 +1022,13 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "\n[Usage]: VMP [path_to_video_file] [options]" << std::endl;
+#ifdef _WIN32
+            std::cout << "         VMP sample.mp4 --hw-accel <auto|d3d11va|dxva2|cuda|qsv|vulkan|cpu>" << std::endl;
+#elif defined(__APPLE__)
+            std::cout << "         VMP sample.mp4 --hw-accel <auto|videotoolbox|cpu>" << std::endl;
+#else
             std::cout << "         VMP sample.mp4 --hw-accel <auto|vaapi|cuda|cpu>" << std::endl;
+#endif
             std::cout << "         VMP sample.mp4 --export-stats report.json" << std::endl;
             std::cout << "         VMP --version" << std::endl;
             return 0;
@@ -1041,6 +1102,29 @@ int main(int argc, char** argv) {
         DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &title_text_color, sizeof(title_text_color));
     };
     apply_win32_dark_titlebar(glfwGetWin32Window(window));
+
+    auto update_win32_menu_dpi = [](HWND hwnd) {
+        typedef UINT (WINAPI *GetDpiForWindowProc)(HWND);
+        static GetDpiForWindowProc pGetDpi = reinterpret_cast<GetDpiForWindowProc>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+        UINT dpi = 96;
+        if (pGetDpi && hwnd) {
+            UINT d = pGetDpi(hwnd);
+            if (d > 0) dpi = d;
+        } else if (hwnd) {
+            HDC hdc = GetDC(hwnd);
+            if (hdc) {
+                int dy = GetDeviceCaps(hdc, LOGPIXELSY);
+                if (dy > 0) dpi = static_cast<UINT>(dy);
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        ShaderRenderer::set_menu_dpi_scale(static_cast<float>(dpi) / 96.0f);
+    };
+    update_win32_menu_dpi(glfwGetWin32Window(window));
+    glfwSetWindowContentScaleCallback(window, [](GLFWwindow* /*win*/, float xscale, float yscale) {
+        ShaderRenderer::set_menu_dpi_scale(std::max(xscale, yscale));
+    });
 #endif
 
     // Set Window Icon with multiple resolutions (128, 64, 48, 32, 16)
@@ -1482,6 +1566,42 @@ int main(int argc, char** argv) {
 
     auto open_folder_dialog_fn = [&]() -> std::string {
 #ifdef _WIN32
+        struct ComInitGuard {
+            bool should_uninit = false;
+            ComInitGuard() {
+                HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                if (SUCCEEDED(hr)) should_uninit = true;
+            }
+            ~ComInitGuard() {
+                if (should_uninit) CoUninitialize();
+            }
+        } com_guard;
+
+        IFileOpenDialog* pfd = nullptr;
+        HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pfd));
+        if (SUCCEEDED(hr) && pfd) {
+            DWORD opts = 0;
+            if (SUCCEEDED(pfd->GetOptions(&opts))) {
+                pfd->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+            }
+            pfd->SetTitle(L"Select Folder with Videos - VMP Player");
+            std::string selected_path;
+            if (SUCCEEDED(pfd->Show(glfwGetWin32Window(window)))) {
+                IShellItem* psi = nullptr;
+                if (SUCCEEDED(pfd->GetResult(&psi)) && psi) {
+                    PWSTR psz_path = nullptr;
+                    if (SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &psz_path)) && psz_path) {
+                        selected_path = win_wide_to_utf8(psz_path);
+                        CoTaskMemFree(psz_path);
+                    }
+                    psi->Release();
+                }
+            }
+            pfd->Release();
+            return selected_path;
+        }
+
+        // Fallback if IFileOpenDialog cannot be instantiated
         wchar_t path[MAX_PATH] = L"";
         BROWSEINFOW bi = { 0 };
         bi.hwndOwner = glfwGetWin32Window(window);
@@ -1490,11 +1610,7 @@ int main(int argc, char** argv) {
         LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
         if (pidl != 0) {
             BOOL ok = SHGetPathFromIDListW(pidl, path);
-            IMalloc* imalloc = 0;
-            if (SUCCEEDED(SHGetMalloc(&imalloc))) {
-                imalloc->Free(pidl);
-                imalloc->Release();
-            }
+            CoTaskMemFree(pidl);
             return ok ? win_wide_to_utf8(path) : "";
         }
         return "";
@@ -1521,22 +1637,23 @@ int main(int argc, char** argv) {
 
     auto open_file_dialog_fn = [&]() -> std::string {
 #ifdef _WIN32
-        wchar_t filename[MAX_PATH] = L"";
+        std::vector<wchar_t> filename(32768, L'\0');
         OPENFILENAMEW ofn;
         ZeroMemory(&ofn, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = glfwGetWin32Window(window);
         ofn.lpstrFilter = L"Media & Playlists\0*.mp4;*.mkv;*.webm;*.avi;*.mov;*.flv;*.ts;*.wmv;*.m4v;*.3gp;*.ogv;*.m2ts;*.m3u;*.m3u8\0All Files\0*.*\0";
-        ofn.lpstrFile = filename;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+        ofn.lpstrFile = filename.data();
+        ofn.nMaxFile = static_cast<DWORD>(filename.size());
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
         ofn.lpstrTitle = L"Select Video / Playlist - VMP Player";
         if (GetOpenFileNameW(&ofn)) {
-            return win_wide_to_utf8(filename);
+            return win_wide_to_utf8(filename.data());
         }
         return "";
 #elif defined(__APPLE__)
-        std::string res = run_dialog_cmd("osascript -e 'POSIX path of (choose file with prompt \"Select Video / Playlist - VMP Player\" of type {\"mp4\", \"mkv\", \"webm\", \"avi\", \"mov\", \"flv\", \"ts\", \"wmv\", \"m4v\", \"3gp\", \"ogv\", \"m2ts\", \"m3u\", \"m3u8\"})' 2>/dev/null");
+        // Avoid restrictive UTI `of type` filter so .mkv, .webm, .m3u, .m3u8, etc. stay selectable on all Macs
+        std::string res = run_dialog_cmd("osascript -e 'POSIX path of (choose file with prompt \"Select Video / Playlist - VMP Player\")' 2>/dev/null");
         if (!res.empty()) return res;
         return "";
 #else
@@ -1786,17 +1903,22 @@ int main(int argc, char** argv) {
         playlist_files.clear();
         try {
             std::filesystem::path dir_fs = vmp_path_from_utf8(dir_path);
-            if (!std::filesystem::exists(dir_fs) || !std::filesystem::is_directory(dir_fs)) {
+            std::error_code dir_ec;
+            if (!std::filesystem::exists(dir_fs, dir_ec) || dir_ec || !std::filesystem::is_directory(dir_fs, dir_ec) || dir_ec) {
                 return false;
             }
-            for (const auto& entry : std::filesystem::directory_iterator(dir_fs)) {
-                if (entry.is_regular_file()) {
-                    std::string fpath = vmp_path_to_utf8(entry.path());
+            std::error_code iter_ec;
+            std::filesystem::directory_iterator it(dir_fs, std::filesystem::directory_options::skip_permission_denied, iter_ec);
+            std::filesystem::directory_iterator end;
+            for (; !iter_ec && it != end; it.increment(iter_ec)) {
+                std::error_code entry_ec;
+                if (it->is_regular_file(entry_ec) && !entry_ec) {
+                    std::string fpath = vmp_path_to_utf8(it->path());
                     if (is_video_file(fpath)) {
                         FolderMediaItem item;
                         item.filepath = fpath;
-                        item.filename = vmp_path_to_utf8(entry.path().filename());
-                        item.folder_name = vmp_path_to_utf8(entry.path().parent_path().filename());
+                        item.filename = vmp_path_to_utf8(it->path().filename());
+                        item.folder_name = vmp_path_to_utf8(it->path().parent_path().filename());
                         if (item.folder_name.empty()) item.folder_name = "Folder";
                         item.size_str = get_file_size_string(item.filepath);
                         item.date_str = get_file_date_string(item.filepath);
@@ -1860,8 +1982,10 @@ int main(int argc, char** argv) {
             home_dir
         };
 
-        if (std::filesystem::exists("/media")) search_roots.push_back("/media");
-        if (std::filesystem::exists("/mnt")) search_roots.push_back("/mnt");
+        std::error_code mount_ec;
+        if (std::filesystem::exists("/media", mount_ec) && !mount_ec) search_roots.push_back("/media");
+        mount_ec.clear();
+        if (std::filesystem::exists("/mnt", mount_ec) && !mount_ec) search_roots.push_back("/mnt");
 #endif
 
         std::unordered_set<std::string> visited_canonical_paths;
@@ -1880,37 +2004,33 @@ int main(int argc, char** argv) {
         for (const auto& root_dir : search_roots) {
             try {
                 std::filesystem::path root_fs = vmp_path_from_utf8(root_dir);
-                if (!std::filesystem::exists(root_fs) || !std::filesystem::is_directory(root_fs)) {
+                std::error_code root_ec;
+                if (!std::filesystem::exists(root_fs, root_ec) || root_ec || !std::filesystem::is_directory(root_fs, root_ec) || root_ec) {
                     continue;
                 }
 
                 bool is_home_root = (root_dir == home_dir);
                 int max_depth = is_home_root ? 2 : 4;
 
-                for (auto it = std::filesystem::recursive_directory_iterator(root_fs, std::filesystem::directory_options::skip_permission_denied);
-                     it != std::filesystem::recursive_directory_iterator(); ++it) {
-                    
-                    if (it.depth() > max_depth) {
-                        it.pop();
-                        continue;
-                    }
-
-                    if (it->is_directory()) {
-                        if (should_skip_dir(it->path())) {
+                std::error_code iter_ec;
+                std::filesystem::recursive_directory_iterator it(root_fs, std::filesystem::directory_options::skip_permission_denied, iter_ec);
+                std::filesystem::recursive_directory_iterator end;
+                for (; !iter_ec && it != end; it.increment(iter_ec)) {
+                    std::error_code entry_ec;
+                    if (it->is_directory(entry_ec) && !entry_ec) {
+                        if (it.depth() >= max_depth || should_skip_dir(it->path())) {
                             it.disable_recursion_pending();
                         }
                         continue;
                     }
 
-                    if (it->is_regular_file()) {
+                    entry_ec.clear();
+                    if (it->is_regular_file(entry_ec) && !entry_ec) {
                         std::string fpath = vmp_path_to_utf8(it->path());
                         if (is_video_file(fpath)) {
-                            std::string canonical_str = fpath;
-                            try {
-                                canonical_str = vmp_path_to_utf8(std::filesystem::canonical(it->path()));
-                            } catch (...) {
-                                canonical_str = fpath;
-                            }
+                            std::error_code canon_ec;
+                            auto canon = std::filesystem::canonical(it->path(), canon_ec);
+                            std::string canonical_str = canon_ec ? fpath : vmp_path_to_utf8(canon);
                             if (visited_canonical_paths.insert(canonical_str).second) {
                                 found_video_paths.push_back(fpath);
                             }
@@ -2959,7 +3079,7 @@ int main(int argc, char** argv) {
         float back_btn_w = 30.0f;
         float back_btn_h = 30.0f;
         float back_btn_x = 20.0f;
-        float back_btn_y = is_fullscreen ? 16.0f : 36.0f;
+        float back_btn_y = is_fullscreen ? 16.0f : (ShaderRenderer::kMenuBarHeight + 4.0f);
 
         float stats_x = width - icon_size - 20.0f;
         float stats_y = back_btn_y + (back_btn_h - icon_size) / 2.0f;

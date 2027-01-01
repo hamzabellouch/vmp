@@ -34,7 +34,9 @@ static std::string sub_path_to_utf8(const std::filesystem::path& p) {
     std::wstring w = p.wstring();
     if (w.empty()) return "";
     int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (len <= 0) return p.string();
+    if (len <= 0) {
+        try { return p.string(); } catch (...) { return ""; }
+    }
     std::string out(len, '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &out[0], len, nullptr, nullptr);
     return out;
@@ -240,7 +242,8 @@ std::vector<SubtitleTrack> SubtitleParser::find_subtitle_tracks_for_video(const 
     std::filesystem::path dir = v_path.parent_path();
     if (dir.empty()) dir = ".";
 
-    if (!std::filesystem::exists(dir)) return tracks;
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec) || ec) return tracks;
 
     // Check direct matching subtitle files
     std::vector<std::filesystem::path> candidates = {
@@ -254,7 +257,8 @@ std::vector<SubtitleTrack> SubtitleParser::find_subtitle_tracks_for_video(const 
     };
 
     for (const auto& cand : candidates) {
-        if (std::filesystem::exists(cand)) {
+        std::error_code cand_ec;
+        if (std::filesystem::exists(cand, cand_ec) && !cand_ec) {
             SubtitleTrack track;
             track.filepath = sub_path_to_utf8(cand);
             track.title = sub_path_to_utf8(cand.filename());

@@ -99,6 +99,10 @@ bool AudioEngine::init_audio(AVCodecContext* codec_ctx) {
     }
 
     sample_rate = codec_ctx->sample_rate;
+    if (sample_rate <= 0) {
+        std::cerr << "[VMP Audio] Invalid audio sample rate: " << sample_rate << std::endl;
+        return false;
+    }
     channels = codec_ctx->ch_layout.nb_channels > 0 ? codec_ctx->ch_layout.nb_channels : 2;
 
     if (codec_info_saved) {
@@ -149,6 +153,7 @@ bool AudioEngine::init_audio(AVCodecContext* codec_ctx) {
 
     if (!setup_swr()) {
         std::cerr << "[VMP Audio] Failed to setup SwrContext resampler." << std::endl;
+        close();
         return false;
     }
 
@@ -218,8 +223,9 @@ void AudioEngine::play_chunk(AVFrame* frame, double pts_sec) {
         chunk.read_offset = 0;
         chunk.pts = actual_pts;
 
+        size_t chunk_bytes = chunk.pcm_data.size();
         audio_queue.push_back(std::move(chunk));
-        total_buffered_bytes += chunk.pcm_data.size();
+        total_buffered_bytes += chunk_bytes;
 
         if (!clock_initialized) {
             current_playing_pts = actual_pts;

@@ -4,8 +4,8 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-VERSION="v0.1.1-beta"
-DEB_VERSION="0.1.1~beta"
+VERSION="v0.1.2-beta"
+DEB_VERSION="0.1.2~beta"
 ARCH="x86_64"
 DEB_ARCH="amd64"
 
@@ -20,7 +20,9 @@ mkdir -p "$ROOT_DIR/dist"
 rm -f "$ROOT_DIR/dist/VMP-${VERSION}-Linux-x86_64.tar.gz" \
       "$ROOT_DIR/dist/VMP-${VERSION}-Linux-Portable.tar.gz" \
       "$ROOT_DIR/dist/VMP-${VERSION}-Linux-x86_64.deb" \
-      "$ROOT_DIR/dist/VMP-${VERSION}-Linux-x86_64.AppImage"
+      "$ROOT_DIR/dist/VMP-${VERSION}-Linux-Setup.deb" \
+      "$ROOT_DIR/dist/VMP-${VERSION}-Linux-x86_64.AppImage" \
+      "$ROOT_DIR/dist/VMP-${VERSION}-Linux-Portable.AppImage"
 
 # ==============================================================================
 # Package 1: Universal Linux Archive (.tar.gz — Fedora, Arch, openSUSE & all)
@@ -61,7 +63,7 @@ echo "=== Successfully created dist/${PKG_STD}.tar.gz ==="
 # ==============================================================================
 # Package 2: Debian/Ubuntu/Kali/Mint Installer (.deb)
 # ==============================================================================
-DEB_OUT="$ROOT_DIR/dist/VMP-${VERSION}-Linux-${ARCH}.deb"
+DEB_OUT="$ROOT_DIR/dist/VMP-${VERSION}-Linux-Setup.deb"
 DEB_ROOT="$ROOT_DIR/dist/.deb-staging"
 rm -rf "$DEB_ROOT"
 mkdir -p "$DEB_ROOT/DEBIAN" \
@@ -174,12 +176,12 @@ dpkg-deb --build --root-owner-group "$DEB_ROOT" "$DEB_OUT"
 rm -rf "$DEB_ROOT"
 echo "=== Verifying .deb metadata ==="
 dpkg-deb --info "$DEB_OUT"
-echo "=== Successfully created dist/VMP-${VERSION}-Linux-${ARCH}.deb ==="
+echo "=== Successfully created dist/VMP-${VERSION}-Linux-Setup.deb ==="
 
 # ==============================================================================
 # Package 3: Portable Single-File Linux AppImage (.AppImage — all distros)
 # ==============================================================================
-APPIMAGE_OUT="$ROOT_DIR/dist/VMP-${VERSION}-Linux-${ARCH}.AppImage"
+APPIMAGE_OUT="$ROOT_DIR/dist/VMP-${VERSION}-Linux-Portable.AppImage"
 APPDIR="$ROOT_DIR/dist/AppDir"
 APPSTAGE="$ROOT_DIR/dist/.appimage-stage"
 rm -rf "$APPDIR" "$APPSTAGE"
@@ -208,7 +210,7 @@ cp -f "$ROOT_DIR/desktop/vmp.desktop" "$APPSTAGE/vmp.desktop"
 LINUXDEPLOY="$ROOT_DIR/dist/.linuxdeploy-x86_64.AppImage"
 if [ ! -f "$LINUXDEPLOY" ]; then
     echo "=== Downloading linuxdeploy (1-alpha-20251107-1) ==="
-    curl -fsSL "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage" -o "$LINUXDEPLOY"
+    curl -fsSL --proto '=https' --proto-redir '=https' "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage" -o "$LINUXDEPLOY"
     chmod +x "$LINUXDEPLOY"
 fi
 
@@ -230,4 +232,4 @@ rm -rf "$APPDIR" "$APPSTAGE" "$LINUXDEPLOY"
 
 echo "=== Smoke-testing AppImage (--version) ==="
 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE_OUT" --version
-echo "=== Successfully created dist/VMP-${VERSION}-Linux-${ARCH}.AppImage ==="
+echo "=== Successfully created dist/VMP-${VERSION}-Linux-Portable.AppImage ==="

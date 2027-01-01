@@ -112,8 +112,26 @@ ResumeManager::~ResumeManager() {
 }
 
 std::string ResumeManager::get_storage_path() {
-    // Portable Mode check: If vmp_resume.json exists in current directory, prioritize it
-    if (std::filesystem::exists("vmp_resume.json")) {
+    // Portable Mode check: If vmp_resume.json exists next to executable or in current directory
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t exe_buf[MAX_PATH] = { 0 };
+    DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+    if (exe_len > 0 && exe_len < MAX_PATH) {
+        std::filesystem::path exe_resume = std::filesystem::path(std::wstring(exe_buf, exe_len)).parent_path() / L"vmp_resume.json";
+        if (std::filesystem::exists(exe_resume, ec) && !ec) {
+            std::wstring full = exe_resume.wstring();
+            int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string out(len, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), &out[0], len, nullptr, nullptr);
+                return out;
+            }
+        }
+    }
+    ec.clear();
+#endif
+    if (std::filesystem::exists("vmp_resume.json", ec) && !ec) {
         return "vmp_resume.json";
     }
 
@@ -122,8 +140,9 @@ std::string ResumeManager::get_storage_path() {
     if (appdata && appdata[0] != L'\0') {
         std::filesystem::path config_dir = std::filesystem::path(appdata) / L"vmp";
         try {
-            if (!std::filesystem::exists(config_dir)) {
-                std::filesystem::create_directories(config_dir);
+            if (!std::filesystem::exists(config_dir, ec)) {
+                ec.clear();
+                std::filesystem::create_directories(config_dir, ec);
             }
             std::wstring full = (config_dir / L"vmp_resume.json").wstring();
             int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), nullptr, 0, nullptr, nullptr);
@@ -159,7 +178,8 @@ void ResumeManager::load_from_disk() {
     dirty = false;
 
     std::filesystem::path cfg_path = resume_path_from_utf8(config_file_path);
-    if (!std::filesystem::exists(cfg_path)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(cfg_path, ec) || ec) {
         return;
     }
 

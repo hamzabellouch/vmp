@@ -1,4 +1,28 @@
 #include "telemetry.h"
+#include <filesystem>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+static std::filesystem::path telemetry_path_from_utf8(const std::string& utf8) {
+#ifdef _WIN32
+    if (utf8.empty()) return std::filesystem::path();
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return std::filesystem::path(utf8);
+    std::wstring w(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &w[0], len);
+    return std::filesystem::path(w);
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
 
 TelemetryExporter::TelemetryExporter() {}
 TelemetryExporter::~TelemetryExporter() {}
@@ -37,7 +61,7 @@ bool TelemetryExporter::export_json(const std::string& output_filepath, const st
     size_t low1_index = std::max(size_t(0), size_t(fps_list.size() * 0.01));
     double low_1percent_fps = fps_list[low1_index];
 
-    std::ofstream out(output_filepath);
+    std::ofstream out(telemetry_path_from_utf8(output_filepath));
     if (!out.is_open()) {
         std::cerr << "[VMP Telemetry] Failed to write report file: " << output_filepath << std::endl;
         return false;

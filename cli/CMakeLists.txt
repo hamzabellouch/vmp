@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(VMPCLI VERSION 0.1.1 LANGUAGES C CXX)
+project(VMPCLI VERSION 0.1.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,7 +31,7 @@ target_link_libraries(vmp_cli
 )
 
 if(WIN32)
-    target_link_libraries(vmp_cli PRIVATE wininet)
+    target_link_libraries(vmp_cli PRIVATE wininet shell32)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")

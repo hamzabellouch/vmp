@@ -21,7 +21,7 @@
 #include <cwctype>
 
 #ifndef VMP_VERSION_STRING
-#define VMP_VERSION_STRING "v0.1.1-beta"
+#define VMP_VERSION_STRING "v0.1.2-beta"
 #endif
 
 #ifndef IDI_VMP_APP_ICON
@@ -39,6 +39,15 @@ namespace {
         if (len <= 0) return L"";
         std::wstring out(len, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len);
+        return out;
+    }
+
+    std::string WideToUtf8(const std::wstring& s) {
+        if (s.empty()) return "";
+        int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+        if (len <= 0) return "";
+        std::string out(len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len, nullptr, nullptr);
         return out;
     }
 
@@ -107,21 +116,12 @@ namespace {
         std::wstring errorMessage;
     };
 
-    struct SemVer {
-        int major = 0;
-        int minor = 0;
-        int patch = 0;
-        int build = 0;
-        bool isPrerelease = false;
-        int prereleaseNum = 0;
-    };
-
     std::wstring GetCurrentVersionW() {
         const char* ver = VMP_VERSION_STRING;
-        if (!ver) return L"0.1.1-beta";
+        if (!ver) return L"0.1.2-beta";
         if (ver[0] == 'v' || ver[0] == 'V') ver++;
         int len = MultiByteToWideChar(CP_UTF8, 0, ver, -1, nullptr, 0);
-        if (len <= 1) return L"0.1.1-beta";
+        if (len <= 1) return L"0.1.2-beta";
         std::wstring out(len - 1, L'\0');
         MultiByteToWideChar(CP_UTF8, 0, ver, -1, &out[0], len);
         return out;
@@ -176,169 +176,6 @@ namespace {
             return true;
         }
         return false;
-    }
-
-    SemVer ParseVersion(const std::wstring& str) {
-        SemVer v;
-        size_t i = 0;
-        while (i < str.length() && (str[i] == L' ' || str[i] == L'v' || str[i] == L'V')) i++;
-
-        while (i < str.length() && iswdigit(str[i])) {
-            v.major = v.major * 10 + (str[i] - L'0');
-            i++;
-        }
-        if (i < str.length() && str[i] == L'.') i++;
-
-        while (i < str.length() && iswdigit(str[i])) {
-            v.minor = v.minor * 10 + (str[i] - L'0');
-            i++;
-        }
-        if (i < str.length() && str[i] == L'.') i++;
-
-        while (i < str.length() && iswdigit(str[i])) {
-            v.patch = v.patch * 10 + (str[i] - L'0');
-            i++;
-        }
-        if (i < str.length() && str[i] == L'.') i++;
-
-        while (i < str.length() && iswdigit(str[i])) {
-            v.build = v.build * 10 + (str[i] - L'0');
-            i++;
-        }
-
-        if (i < str.length() && (str[i] == L'-' || str[i] == L'.')) {
-            v.isPrerelease = true;
-            while (i < str.length()) {
-                if (iswdigit(str[i])) {
-                    v.prereleaseNum = v.prereleaseNum * 10 + (str[i] - L'0');
-                }
-                i++;
-            }
-        }
-        return v;
-    }
-
-    bool IsRemoteNewer(const SemVer& remote, const SemVer& local) {
-        if (remote.major != local.major) return remote.major > local.major;
-        if (remote.minor != local.minor) return remote.minor > local.minor;
-        if (remote.patch != local.patch) return remote.patch > local.patch;
-        if (remote.build != local.build) return remote.build > local.build;
-
-        if (local.isPrerelease && !remote.isPrerelease) return true;
-        if (!local.isPrerelease && remote.isPrerelease) return false;
-
-        if (local.isPrerelease && remote.isPrerelease) {
-            return remote.prereleaseNum > local.prereleaseNum;
-        }
-        return false;
-    }
-
-    std::wstring UnescapeJsonString(const std::wstring& in) {
-        std::wstring out;
-        out.reserve(in.length());
-        for (size_t i = 0; i < in.length(); ++i) {
-            if (in[i] == L'\\' && i + 1 < in.length()) {
-                wchar_t c = in[++i];
-                if (c == L'"') out.push_back(L'"');
-                else if (c == L'\\') out.push_back(L'\\');
-                else if (c == L'/') out.push_back(L'/');
-                else if (c == L'b') out.push_back(L'\b');
-                else if (c == L'f') out.push_back(L'\f');
-                else if (c == L'n') out.push_back(L'\n');
-                else if (c == L'r') out.push_back(L'\r');
-                else if (c == L't') out.push_back(L'\t');
-                else if (c == L'u' && i + 4 < in.length()) {
-                    wchar_t hex[5] = { in[i + 1], in[i + 2], in[i + 3], in[i + 4], 0 };
-                    wchar_t* end = nullptr;
-                    long val = wcstol(hex, &end, 16);
-                    if (end != hex) {
-                        out.push_back((wchar_t)val);
-                        i += 4;
-                    } else {
-                        out.push_back(c);
-                    }
-                } else {
-                    out.push_back(c);
-                }
-            } else {
-                out.push_back(in[i]);
-            }
-        }
-        return out;
-    }
-
-    std::wstring ExtractJsonField(const std::wstring& json, const std::wstring& key) {
-        std::wstring searchKey = L"\"" + key + L"\"";
-        size_t pos = json.find(searchKey);
-        if (pos == std::wstring::npos) return L"";
-        pos += searchKey.length();
-        while (pos < json.length() && (json[pos] == L' ' || json[pos] == L':' || json[pos] == L'\t' || json[pos] == L'\r' || json[pos] == L'\n')) {
-            pos++;
-        }
-        if (pos >= json.length() || json[pos] != L'"') return L"";
-        pos++;
-        size_t start = pos;
-        bool inEscape = false;
-        while (pos < json.length()) {
-            if (inEscape) {
-                inEscape = false;
-            } else if (json[pos] == L'\\') {
-                inEscape = true;
-            } else if (json[pos] == L'"') {
-                break;
-            }
-            pos++;
-        }
-        return UnescapeJsonString(json.substr(start, pos - start));
-    }
-
-    std::vector<AssetInfo> ExtractAssets(const std::wstring& json) {
-        std::vector<AssetInfo> result;
-        size_t assetsPos = json.find(L"\"assets\"");
-        if (assetsPos == std::wstring::npos) return result;
-        size_t openBracket = json.find(L'[', assetsPos);
-        if (openBracket == std::wstring::npos) return result;
-
-        size_t closeBracket = std::wstring::npos;
-        int depth = 0;
-        for (size_t i = openBracket; i < json.length(); ++i) {
-            if (json[i] == L'[') depth++;
-            else if (json[i] == L']') {
-                depth--;
-                if (depth == 0) {
-                    closeBracket = i;
-                    break;
-                }
-            }
-        }
-        if (closeBracket == std::wstring::npos) return result;
-
-        std::wstring assetsJson = json.substr(openBracket, closeBracket - openBracket + 1);
-        size_t pos = 0;
-        while ((pos = assetsJson.find(L'{', pos)) != std::wstring::npos) {
-            size_t objEnd = std::wstring::npos;
-            int objDepth = 0;
-            for (size_t i = pos; i < assetsJson.length(); ++i) {
-                if (assetsJson[i] == L'{') objDepth++;
-                else if (assetsJson[i] == L'}') {
-                    objDepth--;
-                    if (objDepth == 0) {
-                        objEnd = i;
-                        break;
-                    }
-                }
-            }
-            if (objEnd == std::wstring::npos) break;
-
-            std::wstring objJson = assetsJson.substr(pos, objEnd - pos + 1);
-            std::wstring name = ExtractJsonField(objJson, L"name");
-            std::wstring downloadUrl = ExtractJsonField(objJson, L"browser_download_url");
-            if (!name.empty() && !downloadUrl.empty()) {
-                result.push_back({name, downloadUrl});
-            }
-            pos = objEnd + 1;
-        }
-        return result;
     }
 
     bool RunHiddenProcess(const std::wstring& cmd) {
@@ -485,7 +322,12 @@ namespace {
             break;
         }
         case UpdateState::UpdateAvailable: {
-            if (!ctx->releaseInfo.downloadUrl.empty()) {
+            bool hasDownloadUrl = false;
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                hasDownloadUrl = !ctx->releaseInfo.downloadUrl.empty();
+            }
+            if (hasDownloadUrl) {
                 int btnW1 = ScaleDpi(145, dpi);
                 int btnW2 = ScaleDpi(120, dpi);
                 int btnW3 = ScaleDpi(90, dpi);
@@ -547,11 +389,20 @@ namespace {
     }
 
     void CheckThreadProc(UpdateContext* ctx) {
+        auto finishWith = [&](const ReleaseInfo& info) {
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                ctx->releaseInfo = info;
+            }
+            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+        };
+
         HINTERNET hInternet = InternetOpenW(L"VMP-Updater/1.0", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
         if (!hInternet) {
-            ctx->releaseInfo.checkSucceeded = false;
-            ctx->releaseInfo.errorMessage = L"Failed to initialize network interface.";
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            ReleaseInfo info;
+            info.checkSucceeded = false;
+            info.errorMessage = L"Failed to initialize network interface.";
+            finishWith(info);
             return;
         }
 
@@ -571,9 +422,10 @@ namespace {
 
         if (!hUrl) {
             InternetCloseHandle(hInternet);
-            ctx->releaseInfo.checkSucceeded = false;
-            ctx->releaseInfo.errorMessage = L"Unable to connect to GitHub. Please check your internet connection.";
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            ReleaseInfo info;
+            info.checkSucceeded = false;
+            info.errorMessage = L"Unable to connect to GitHub. Please check your internet connection.";
+            finishWith(info);
             return;
         }
 
@@ -584,25 +436,28 @@ namespace {
         if (statusCode == 404) {
             InternetCloseHandle(hUrl);
             InternetCloseHandle(hInternet);
-            ctx->releaseInfo.checkSucceeded = true;
-            ctx->releaseInfo.isUpdateAvailable = false;
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            ReleaseInfo info;
+            info.checkSucceeded = true;
+            info.isUpdateAvailable = false;
+            finishWith(info);
             return;
         }
 
         if (statusCode != 200) {
             InternetCloseHandle(hUrl);
             InternetCloseHandle(hInternet);
-            ctx->releaseInfo.checkSucceeded = false;
-            ctx->releaseInfo.errorMessage = L"GitHub API responded with code: " + std::to_wstring(statusCode);
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            ReleaseInfo info;
+            info.checkSucceeded = false;
+            info.errorMessage = L"GitHub API responded with code: " + std::to_wstring(statusCode);
+            finishWith(info);
             return;
         }
 
         std::string rawJson;
         char buffer[4096];
         DWORD bytesRead = 0;
-        while (!ctx->cancelToken.load() && InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
+        BOOL readOk = FALSE;
+        while (!ctx->cancelToken.load() && (readOk = InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead)) != FALSE && bytesRead > 0) {
             rawJson.append(buffer, bytesRead);
         }
 
@@ -611,25 +466,28 @@ namespace {
 
         if (ctx->cancelToken.load()) return;
 
-        if (rawJson.empty()) {
-            ctx->releaseInfo.checkSucceeded = false;
-            ctx->releaseInfo.errorMessage = L"Empty response received from GitHub.";
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+        if (!readOk || rawJson.empty()) {
+            ReleaseInfo info;
+            info.checkSucceeded = false;
+            info.errorMessage = readOk ? L"Empty response received from GitHub." : L"Connection interrupted while reading GitHub response.";
+            finishWith(info);
             return;
         }
 
         vmp_update::UpdateRelease latest;
         if (!vmp_update::pick_latest_release(rawJson, latest)) {
-            ctx->releaseInfo.checkSucceeded = true;
-            ctx->releaseInfo.isUpdateAvailable = false;
-            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+            ReleaseInfo info;
+            info.checkSucceeded = true;
+            info.isUpdateAvailable = false;
+            finishWith(info);
             return;
         }
 
-        ctx->releaseInfo.tagName = Utf8ToWide(latest.tag_name);
-        ctx->releaseInfo.releaseTitle = Utf8ToWide(latest.name);
-        ctx->releaseInfo.htmlUrl = latest.html_url.empty() ? GITHUB_RELEASES_URL : Utf8ToWide(latest.html_url);
-        ctx->releaseInfo.checkSucceeded = true;
+        ReleaseInfo info;
+        info.tagName = Utf8ToWide(latest.tag_name);
+        info.releaseTitle = Utf8ToWide(latest.name);
+        info.htmlUrl = latest.html_url.empty() ? GITHUB_RELEASES_URL : Utf8ToWide(latest.html_url);
+        info.checkSucceeded = true;
 
         std::vector<AssetInfo> assets;
         assets.reserve(latest.assets.size());
@@ -641,33 +499,33 @@ namespace {
         if (ctx->isSetupInstall) {
             for (const auto& a : assets) {
                 if (ContainsIgnoreCase(a.name, L"windows") && ContainsIgnoreCase(a.name, L"setup") && EndsWithIgnoreCase(a.name, L".exe")) {
-                    ctx->releaseInfo.downloadUrl = a.downloadUrl;
-                    ctx->releaseInfo.assetName = a.name;
+                    info.downloadUrl = a.downloadUrl;
+                    info.assetName = a.name;
                     break;
                 }
             }
         } else {
             for (const auto& a : assets) {
                 if (ContainsIgnoreCase(a.name, L"windows") && ContainsIgnoreCase(a.name, L"portable") && EndsWithIgnoreCase(a.name, L".exe")) {
-                    ctx->releaseInfo.downloadUrl = a.downloadUrl;
-                    ctx->releaseInfo.assetName = a.name;
+                    info.downloadUrl = a.downloadUrl;
+                    info.assetName = a.name;
                     break;
                 }
             }
-            if (ctx->releaseInfo.downloadUrl.empty()) {
+            if (info.downloadUrl.empty()) {
                 for (const auto& a : assets) {
                     if (ContainsIgnoreCase(a.name, L"windows") && !ContainsIgnoreCase(a.name, L"setup") && EndsWithIgnoreCase(a.name, L".exe")) {
-                        ctx->releaseInfo.downloadUrl = a.downloadUrl;
-                        ctx->releaseInfo.assetName = a.name;
+                        info.downloadUrl = a.downloadUrl;
+                        info.assetName = a.name;
                         break;
                     }
                 }
             }
-            if (ctx->releaseInfo.downloadUrl.empty()) {
+            if (info.downloadUrl.empty()) {
                 for (const auto& a : assets) {
                     if (ContainsIgnoreCase(a.name, L"windows") && EndsWithIgnoreCase(a.name, L".zip")) {
-                        ctx->releaseInfo.downloadUrl = a.downloadUrl;
-                        ctx->releaseInfo.assetName = a.name;
+                        info.downloadUrl = a.downloadUrl;
+                        info.assetName = a.name;
                         break;
                     }
                 }
@@ -676,9 +534,9 @@ namespace {
 
         vmp_update::SemVer remoteVer = vmp_update::parse_semver(latest.tag_name);
         vmp_update::SemVer localVer = vmp_update::parse_semver(VMP_VERSION_STRING);
-        ctx->releaseInfo.isUpdateAvailable = vmp_update::is_remote_newer(remoteVer, localVer);
+        info.isUpdateAvailable = vmp_update::is_remote_newer(remoteVer, localVer);
 
-        if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_CHECK_FINISHED, 0, 0);
+        finishWith(info);
     }
 
     void DownloadThreadProc(UpdateContext* ctx) {
@@ -711,6 +569,11 @@ namespace {
             return;
         }
 
+        DWORD connectTimeoutMs = 10000;
+        DWORD receiveTimeoutMs = 20000;
+        InternetSetOptionW(hInternet, INTERNET_OPTION_CONNECT_TIMEOUT, &connectTimeoutMs, sizeof(connectTimeoutMs));
+        InternetSetOptionW(hInternet, INTERNET_OPTION_RECEIVE_TIMEOUT, &receiveTimeoutMs, sizeof(receiveTimeoutMs));
+
         std::wstring downloadUrl;
         std::wstring assetName;
         {
@@ -719,13 +582,23 @@ namespace {
             assetName = ctx->releaseInfo.assetName;
         }
         std::wstring currentUrl = downloadUrl;
-        HINTERNET hUrl = NULL;
+        if (!vmp_update::is_trusted_github_url(WideToUtf8(currentUrl))) {
+            InternetCloseHandle(hInternet);
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                ctx->downloadError = L"Untrusted update download URL rejected.";
+            }
+            if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
+            return;
+        }
 
+        HINTERNET hUrl = NULL;
         DWORD finalStatusCode = 0;
+        bool redirectRejected = false;
         for (int redirectCount = 0; redirectCount < 5; ++redirectCount) {
             hUrl = InternetOpenUrlW(hInternet, currentUrl.c_str(),
                                     L"User-Agent: VMP-Updater/1.0\r\n", -1,
-                                    INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE, 0);
+                                    INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE | INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
             if (!hUrl) break;
 
             DWORD statusCode = 0;
@@ -738,6 +611,10 @@ namespace {
                     if (HttpQueryInfoW(hUrl, HTTP_QUERY_LOCATION, redirectLocation, &locSize, NULL)) {
                         InternetCloseHandle(hUrl);
                         hUrl = NULL;
+                        if (!vmp_update::is_trusted_github_url(WideToUtf8(redirectLocation))) {
+                            redirectRejected = true;
+                            break;
+                        }
                         currentUrl = redirectLocation;
                         continue;
                     }
@@ -746,14 +623,18 @@ namespace {
             break;
         }
 
-        if (!hUrl || finalStatusCode != 200) {
+        if (redirectRejected || !hUrl || finalStatusCode != 200) {
             if (hUrl) InternetCloseHandle(hUrl);
             InternetCloseHandle(hInternet);
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
-                ctx->downloadError = (finalStatusCode != 0 && finalStatusCode != 200)
-                    ? (L"GitHub download returned HTTP " + std::to_wstring(finalStatusCode) + L".")
-                    : L"Failed to open download stream from GitHub.";
+                if (redirectRejected) {
+                    ctx->downloadError = L"Update redirect pointed to an untrusted host.";
+                } else {
+                    ctx->downloadError = (finalStatusCode != 0 && finalStatusCode != 200)
+                        ? (L"GitHub download returned HTTP " + std::to_wstring(finalStatusCode) + L".")
+                        : L"Failed to open download stream from GitHub.";
+                }
             }
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
             return;
@@ -761,16 +642,19 @@ namespace {
 
         DWORD totalSize = 0;
         DWORD querySize = sizeof(totalSize);
-        HttpQueryInfoW(hUrl, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &totalSize, &querySize, NULL);
-        ctx->totalBytes.store(totalSize);
+        bool hasContentLength = (HttpQueryInfoW(hUrl, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &totalSize, &querySize, NULL) != FALSE);
+        ctx->totalBytes.store(hasContentLength ? totalSize : 0);
 
         HANDLE hFile = CreateFileW(targetTmp.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (hFile == INVALID_HANDLE_VALUE) {
+            DWORD fileErr = GetLastError();
             InternetCloseHandle(hUrl);
             InternetCloseHandle(hInternet);
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
-                ctx->downloadError = L"Failed to create temporary file for update.";
+                ctx->downloadError = (fileErr == ERROR_ACCESS_DENIED && !ctx->isSetupInstall)
+                    ? L"No write permission in the current folder. Move VMP Portable to a writable folder (e.g. Desktop or Downloads) and retry."
+                    : L"Failed to create temporary file for update.";
             }
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
             return;
@@ -779,8 +663,9 @@ namespace {
         char buffer[32768];
         DWORD bytesRead = 0;
         DWORD totalDownloaded = 0;
+        BOOL readOk = FALSE;
 
-        while (InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
+        while ((readOk = InternetReadFile(hUrl, buffer, sizeof(buffer), &bytesRead)) != FALSE && bytesRead > 0) {
             if (ctx->cancelToken.load()) {
                 CloseHandle(hFile);
                 DeleteFileW(targetTmp.c_str());
@@ -805,7 +690,7 @@ namespace {
             totalDownloaded += written;
             ctx->downloadedBytes.store(totalDownloaded);
 
-            int pct = (totalSize > 0) ? (int)((totalDownloaded * 100ULL) / totalSize) : 0;
+            int pct = (hasContentLength && totalSize > 0) ? (int)((totalDownloaded * 100ULL) / totalSize) : 0;
             ctx->downloadPercent.store(pct);
 
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_PROGRESS, (WPARAM)pct, 0);
@@ -820,11 +705,13 @@ namespace {
             return;
         }
 
-        if (totalDownloaded == 0) {
+        if (!readOk || totalDownloaded == 0 || (hasContentLength && totalSize > 0 && totalDownloaded != totalSize)) {
             DeleteFileW(targetTmp.c_str());
             {
                 std::lock_guard<std::mutex> lk(ctx->mtx);
-                ctx->downloadError = L"Downloaded update file is empty.";
+                ctx->downloadError = (totalDownloaded == 0)
+                    ? L"Downloaded update file is empty."
+                    : L"Download was interrupted or incomplete. Please try again.";
             }
             if (ctx->isDialogActive.load()) PostMessageW(ctx->hWnd, WM_APP_DOWNLOAD_FINISHED, FALSE, 0);
             return;
@@ -952,14 +839,19 @@ namespace {
             bool isPressed = (pDIS->itemState & ODS_SELECTED) != 0;
             bool isAccent = false;
 
+            bool hasDownloadUrl = false;
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                hasDownloadUrl = !ctx->releaseInfo.downloadUrl.empty();
+            }
             if (pDIS->CtlID == IDC_BTN_ACTION_PRIMARY) {
-                if (ctx->state == UpdateState::UpdateAvailable && !ctx->releaseInfo.downloadUrl.empty()) {
+                if (ctx->state == UpdateState::UpdateAvailable && hasDownloadUrl) {
                     isAccent = true;
                 } else if (ctx->state == UpdateState::UpToDate) {
                     isAccent = true;
                 }
             } else if (pDIS->CtlID == IDC_BTN_ACTION_SECONDARY) {
-                if (ctx->state == UpdateState::UpdateAvailable && ctx->releaseInfo.downloadUrl.empty()) {
+                if (ctx->state == UpdateState::UpdateAvailable && !hasDownloadUrl) {
                     isAccent = true;
                 }
             }
@@ -974,7 +866,12 @@ namespace {
             int wmId = LOWORD(wParam);
             switch (wmId) {
             case IDC_BTN_ACTION_PRIMARY: {
-                if (ctx->state == UpdateState::UpdateAvailable && !ctx->releaseInfo.downloadUrl.empty()) {
+                bool hasDownloadUrl = false;
+                {
+                    std::lock_guard<std::mutex> lk(ctx->mtx);
+                    hasDownloadUrl = !ctx->releaseInfo.downloadUrl.empty();
+                }
+                if (ctx->state == UpdateState::UpdateAvailable && hasDownloadUrl) {
                     if (ctx->downloadThread.joinable()) {
                         ctx->downloadThread.join();
                     }
@@ -993,7 +890,11 @@ namespace {
                 return 0;
             }
             case IDC_BTN_ACTION_SECONDARY: {
-                std::wstring targetUrl = ctx->releaseInfo.htmlUrl.empty() ? GITHUB_RELEASES_URL : ctx->releaseInfo.htmlUrl;
+                std::wstring targetUrl;
+                {
+                    std::lock_guard<std::mutex> lk(ctx->mtx);
+                    targetUrl = ctx->releaseInfo.htmlUrl.empty() ? GITHUB_RELEASES_URL : ctx->releaseInfo.htmlUrl;
+                }
                 ShellExecuteW(nullptr, L"open", targetUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 return 0;
             }
@@ -1017,9 +918,14 @@ namespace {
         }
 
         case WM_APP_CHECK_FINISHED: {
-            if (!ctx->releaseInfo.checkSucceeded) {
+            ReleaseInfo snap;
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                snap = ctx->releaseInfo;
+            }
+            if (!snap.checkSucceeded) {
                 ctx->state = UpdateState::Error;
-            } else if (ctx->releaseInfo.isUpdateAvailable) {
+            } else if (snap.isUpdateAvailable) {
                 ctx->state = UpdateState::UpdateAvailable;
             } else {
                 ctx->state = UpdateState::UpToDate;
@@ -1054,7 +960,10 @@ namespace {
                     if ((INT_PTR)res > 32) {
                         ExitProcess(0);
                     }
-                    ctx->releaseInfo.errorMessage = L"Failed to launch downloaded installer.";
+                    {
+                        std::lock_guard<std::mutex> lk(ctx->mtx);
+                        ctx->releaseInfo.errorMessage = L"Failed to launch downloaded installer.";
+                    }
                     ctx->state = UpdateState::Error;
                     LayoutControls(ctx);
                     InvalidateRect(hWnd, nullptr, FALSE);
@@ -1097,7 +1006,10 @@ namespace {
                     }
                 }
 
-                ctx->releaseInfo.errorMessage = L"Failed to replace and restart VMP.exe.";
+                {
+                    std::lock_guard<std::mutex> lk(ctx->mtx);
+                    ctx->releaseInfo.errorMessage = L"Failed to replace and restart VMP.exe.";
+                }
                 ctx->state = UpdateState::Error;
                 LayoutControls(ctx);
                 InvalidateRect(hWnd, nullptr, FALSE);
@@ -1199,6 +1111,11 @@ namespace {
             RECT rcCardText = { rcCard.left + padX, rcCard.top + padY, rcCard.right - padX, rcCard.bottom - padY };
             std::wstring curVer = GetCurrentVersionW();
 
+            ReleaseInfo relSnap;
+            {
+                std::lock_guard<std::mutex> lk(ctx->mtx);
+                relSnap = ctx->releaseInfo;
+            }
             switch (ctx->state) {
             case UpdateState::Checking: {
                 SelectObject(memDC, ctx->hFontBody);
@@ -1216,16 +1133,16 @@ namespace {
                 break;
             }
             case UpdateState::UpdateAvailable: {
-                std::wstring line1 = L"A new version (" + ctx->releaseInfo.tagName + L") is available!";
+                std::wstring line1 = L"A new version (" + relSnap.tagName + L") is available!";
                 RECT rcLine1 = { rcCardText.left, rcCardText.top, rcCardText.right, rcCardText.top + ScaleDpi(22, dpi) };
                 SelectObject(memDC, ctx->hFontBold);
                 SetTextColor(memDC, CLR_ACCENT);
                 DrawTextW(memDC, line1.c_str(), -1, &rcLine1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 std::wstring line2 = L"Installed Version: " + curVer +
-                                     L"\nLatest Version: " + ctx->releaseInfo.tagName;
-                if (!ctx->releaseInfo.assetName.empty()) {
-                    line2 += L"\nPackage: " + ctx->releaseInfo.assetName;
+                                     L"\nLatest Version: " + relSnap.tagName;
+                if (!relSnap.assetName.empty()) {
+                    line2 += L"\nPackage: " + relSnap.assetName;
                 }
                 RECT rcLine2 = { rcCardText.left, rcLine1.bottom + ScaleDpi(6, dpi), rcCardText.right, rcCardText.bottom };
                 SelectObject(memDC, ctx->hFontBody);
@@ -1302,7 +1219,7 @@ namespace {
                 break;
             }
             case UpdateState::Error: {
-                std::wstring msg = L"Could not complete update check:\n\n" + ctx->releaseInfo.errorMessage +
+                std::wstring msg = L"Could not complete update check:\n\n" + relSnap.errorMessage +
                                    L"\n\nPlease visit the GitHub releases page directly to download the latest version.";
                 SelectObject(memDC, ctx->hFontBody);
                 SetTextColor(memDC, RGB(255, 120, 120));
@@ -1399,14 +1316,16 @@ void Updater::CheckForUpdates(HWND hWndParent) {
         hWndParent, nullptr, GetModuleHandle(nullptr), &ctx
     );
 
-    MSG msg;
-    while (ctx.isDialogActive && GetMessageW(&msg, nullptr, 0, 0)) {
-        if (!IsDialogMessage(hWndDlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if (!IsWindow(hWndDlg)) {
-            break;
+    if (hWndDlg) {
+        MSG msg;
+        while (ctx.isDialogActive && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (!IsDialogMessage(hWndDlg, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (!IsWindow(hWndDlg)) {
+                break;
+            }
         }
     }
 
@@ -1445,7 +1364,9 @@ void Updater::OpenReleasesPage() {
 
 #include <atomic>
 #include <climits>
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #ifdef __APPLE__
@@ -1453,7 +1374,7 @@ void Updater::OpenReleasesPage() {
 #endif
 
 #ifndef VMP_VERSION_STRING
-#define VMP_VERSION_STRING "v0.1.1-beta"
+#define VMP_VERSION_STRING "v0.1.2-beta"
 #endif
 
 namespace {
@@ -1477,7 +1398,7 @@ namespace {
 #else
         char buf[PATH_MAX];
         ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-        if (n <= 0) return "";
+        if (n <= 0 || n >= static_cast<ssize_t>(sizeof(buf) - 1)) return "";
         buf[n] = '\0';
         return std::string(buf);
 #endif
@@ -1561,7 +1482,7 @@ namespace {
     bool fetch_url_to_string(const std::string& url, std::string& out) {
         if (!vmp_update::is_trusted_github_url(url)) return false;
         int rc = vmp_update::run_exec({
-            "curl", "-fsSL", "--proto", "=https", "--max-time", "12",
+            "curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "12",
             "-H", "Accept: application/vnd.github+json",
             "-H", "User-Agent: VMP-Updater/1.0",
             url
@@ -1572,12 +1493,22 @@ namespace {
     bool download_url_to_file(const std::string& url, const std::string& dest_path) {
         if (!vmp_update::is_trusted_github_url(url)) return false;
         int rc = vmp_update::run_exec({
-            "curl", "-fsSL", "--proto", "=https", "--max-time", "180",
+            "curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "180",
             "-H", "User-Agent: VMP-Updater/1.0",
             "-o", dest_path,
             url
         });
         return rc == 0;
+    }
+
+    bool verify_deb_magic(const std::string& path) {
+        std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+        if (!ifs.is_open()) return false;
+        if (ifs.tellg() < 1024) return false;
+        ifs.seekg(0, std::ios::beg);
+        char hdr[8] = { 0 };
+        ifs.read(hdr, 8);
+        return ifs.gcount() == 8 && std::string(hdr, 8) == "!<arch>\n";
     }
 
     std::string find_file_recursive(const std::filesystem::path& root, const std::string& filename) {
@@ -1602,6 +1533,24 @@ namespace {
             return app_dir.string();
         }
         return "";
+    }
+
+    bool verify_macos_package(const std::string& path, bool is_pkg) {
+        std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+        if (!ifs.is_open()) return false;
+        std::streamsize sz = ifs.tellg();
+        if (sz < 1024) return false;
+        if (is_pkg) {
+            ifs.seekg(0, std::ios::beg);
+            char hdr[4] = { 0 };
+            ifs.read(hdr, 4);
+            return ifs.gcount() == 4 && hdr[0] == 'x' && hdr[1] == 'a' && hdr[2] == 'r' && hdr[3] == '!';
+        }
+        // UDZO/standard macOS .dmg ends with a 512-byte koly trailer
+        ifs.seekg(sz - 512, std::ios::beg);
+        char sig[4] = { 0 };
+        ifs.read(sig, 4);
+        return ifs.gcount() == 4 && sig[0] == 'k' && sig[1] == 'o' && sig[2] == 'l' && sig[3] == 'y';
     }
 
     std::string find_app_bundle_recursive(const std::filesystem::path& root, const std::string& app_name) {
@@ -1662,15 +1611,34 @@ namespace {
         for (const auto& a : latest.assets) {
             if (!vmp_update::is_trusted_github_url(a.download_url)) continue;
             if (is_portable && vmp_update::contains_ci(a.name, "macos") &&
-                vmp_update::contains_ci(a.name, "portable") && vmp_update::ends_with_ci(a.name, ".zip")) {
+                vmp_update::contains_ci(a.name, "portable") && vmp_update::ends_with_ci(a.name, ".dmg")) {
                 asset_name = a.name;
                 asset_url = a.download_url;
                 break;
             }
-            if (!is_portable && vmp_update::contains_ci(a.name, "macos") && vmp_update::ends_with_ci(a.name, ".dmg")) {
+            if (!is_portable && vmp_update::contains_ci(a.name, "macos") &&
+                vmp_update::contains_ci(a.name, "setup") && vmp_update::ends_with_ci(a.name, ".pkg")) {
                 asset_name = a.name;
                 asset_url = a.download_url;
                 break;
+            }
+        }
+        // Fallback for older release naming (macOS-Portable.zip / macOS-<arch>.dmg)
+        if (asset_url.empty()) {
+            for (const auto& a : latest.assets) {
+                if (!vmp_update::is_trusted_github_url(a.download_url)) continue;
+                if (is_portable && vmp_update::contains_ci(a.name, "macos") &&
+                    vmp_update::contains_ci(a.name, "portable") && vmp_update::ends_with_ci(a.name, ".zip")) {
+                    asset_name = a.name;
+                    asset_url = a.download_url;
+                    break;
+                }
+                if (!is_portable && vmp_update::contains_ci(a.name, "macos") &&
+                    vmp_update::ends_with_ci(a.name, ".dmg") && !vmp_update::contains_ci(a.name, "portable")) {
+                    asset_name = a.name;
+                    asset_url = a.download_url;
+                    break;
+                }
             }
         }
 
@@ -1682,7 +1650,9 @@ namespace {
             return;
         }
 
-        std::string action_label = is_portable ? "Update In-Place" : "Download DMG";
+        bool is_zip = vmp_update::ends_with_ci(asset_name, ".zip");
+        bool is_pkg = vmp_update::ends_with_ci(asset_name, ".pkg");
+        std::string action_label = is_zip ? "Update In-Place" : (is_pkg ? "Download Installer" : "Download DMG");
         std::string prompt = "New version " + latest.tag_name + " is available!\n"
                              "Installed: " + std::string(VMP_VERSION_STRING) + "\n"
                              "Package: " + asset_name;
@@ -1693,7 +1663,7 @@ namespace {
         }
         if (choice != 1) return;
 
-        if (is_portable) {
+        if (is_portable && is_zip) {
             std::string tmp_dir = vmp_update::make_temp_dir();
             if (tmp_dir.empty()) {
                 show_info_dialog("VMP - Update Failed", "Failed to create temporary directory.");
@@ -1737,19 +1707,23 @@ namespace {
             chmod((app_bundle + "/Contents/MacOS/VMP").c_str(), 0755);
             std::filesystem::remove_all(tmp_dir, ec);
             vmp_update::spawn_detached({ "open", "-n", app_bundle });
-            std::exit(0);
+            std::fflush(nullptr);
+            _exit(0);
         } else {
             const char* home = std::getenv("HOME");
             std::string dl_dir = (home && *home) ? (std::string(home) + "/Downloads") : "/tmp";
             std::filesystem::create_directories(dl_dir, ec);
-            std::string dmg_path = dl_dir + "/" + asset_name;
-            if (!download_url_to_file(asset_url, dmg_path)) {
-                show_info_dialog("VMP - Update Failed", "Failed to download " + asset_name + ".");
+            std::string dl_path = dl_dir + "/" + asset_name;
+            if (!download_url_to_file(asset_url, dl_path) || !verify_macos_package(dl_path, is_pkg)) {
+                std::filesystem::remove(dl_path, ec);
+                show_info_dialog("VMP - Update Failed", "Downloaded " + asset_name + " failed verification.");
                 return;
             }
-            vmp_update::spawn_detached({ "open", dmg_path });
-            show_info_dialog("VMP - Update Downloaded",
-                             "Opened " + asset_name + ".\nDrag VMP.app into /Applications to replace the current version.");
+            vmp_update::spawn_detached({ "open", dl_path });
+            std::string msg = is_pkg
+                ? ("Opened " + asset_name + ".\nFollow the installer steps to update VMP in /Applications.")
+                : ("Opened " + asset_name + ".\nDrag VMP.app to replace the current version.");
+            show_info_dialog("VMP - Update Downloaded", msg);
         }
 #else
         // Linux: detect AppImage, .deb install, or .tar.gz / user binary install
@@ -1809,7 +1783,8 @@ namespace {
                 return;
             }
             vmp_update::spawn_detached({ appimage_path }, true);
-            std::exit(0);
+            std::fflush(nullptr);
+            _exit(0);
         } else if (is_deb) {
             std::string tmp_dir = vmp_update::make_temp_dir();
             if (tmp_dir.empty()) {
@@ -1817,9 +1792,9 @@ namespace {
                 return;
             }
             std::string deb_path = tmp_dir + "/" + asset_name;
-            if (!download_url_to_file(asset_url, deb_path)) {
+            if (!download_url_to_file(asset_url, deb_path) || !verify_deb_magic(deb_path)) {
                 std::filesystem::remove_all(tmp_dir, ec);
-                show_info_dialog("VMP - Update Failed", "Failed to download " + asset_name + ".");
+                show_info_dialog("VMP - Update Failed", "Downloaded .deb package failed verification.");
                 return;
             }
             if (has_command("pkexec") && has_command("apt")) {
@@ -1876,15 +1851,23 @@ namespace {
                 const char* home = std::getenv("HOME");
                 if (home && *home) {
                     std::filesystem::path share_dir = std::filesystem::path(home) / ".local" / "share" / "vmp";
-                    if (std::filesystem::exists(share_dir, ec)) {
-                        std::filesystem::copy_file(new_yt, share_dir / "vmp_yt_resolve.py",
-                                                   std::filesystem::copy_options::overwrite_existing, ec);
+                    if (std::filesystem::exists(share_dir, ec) && !ec) {
+                        std::filesystem::path dst = share_dir / "vmp_yt_resolve.py";
+                        std::filesystem::copy_file(new_yt, dst, std::filesystem::copy_options::overwrite_existing, ec);
+                        chmod(dst.c_str(), 0755);
+                    }
+                    ec.clear();
+                    std::filesystem::path bin_yt = std::filesystem::path(home) / ".local" / "bin" / "vmp_yt_resolve.py";
+                    if (std::filesystem::exists(bin_yt, ec) && !ec) {
+                        std::filesystem::copy_file(new_yt, bin_yt, std::filesystem::copy_options::overwrite_existing, ec);
+                        chmod(bin_yt.c_str(), 0755);
                     }
                 }
             }
             std::filesystem::remove_all(tmp_dir, ec);
             vmp_update::spawn_detached({ exe_path });
-            std::exit(0);
+            std::fflush(nullptr);
+            _exit(0);
         }
 #endif
     }

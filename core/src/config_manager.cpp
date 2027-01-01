@@ -53,8 +53,26 @@ ConfigManager::~ConfigManager() {
 }
 
 std::string ConfigManager::determine_default_config_path() {
-    // Portable Mode check: If config.ini exists in current directory or next to executable
-    if (std::filesystem::exists("config.ini")) {
+    // Portable Mode check: If config.ini exists next to executable or in current directory
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t exe_buf[MAX_PATH] = { 0 };
+    DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+    if (exe_len > 0 && exe_len < MAX_PATH) {
+        std::filesystem::path exe_cfg = std::filesystem::path(std::wstring(exe_buf, exe_len)).parent_path() / L"config.ini";
+        if (std::filesystem::exists(exe_cfg, ec) && !ec) {
+            std::wstring full = exe_cfg.wstring();
+            int len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), nullptr, 0, nullptr, nullptr);
+            if (len > 0) {
+                std::string out(len, '\0');
+                WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()), &out[0], len, nullptr, nullptr);
+                return out;
+            }
+        }
+    }
+    ec.clear();
+#endif
+    if (std::filesystem::exists("config.ini", ec) && !ec) {
         return "config.ini";
     }
 

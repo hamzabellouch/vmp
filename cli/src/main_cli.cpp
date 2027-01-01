@@ -22,7 +22,14 @@ extern "C" {
 #include "update_utils.h"
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
+#include <shellapi.h>
 #include <wininet.h>
 #else
 #include <climits>
@@ -30,6 +37,19 @@ extern "C" {
 #include <mach-o/dyld.h>
 #endif
 #endif
+
+static std::filesystem::path cli_path_from_utf8(const std::string& utf8) {
+#ifdef _WIN32
+    if (utf8.empty()) return std::filesystem::path();
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0) return std::filesystem::path(utf8);
+    std::wstring w(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()), &w[0], len);
+    return std::filesystem::path(w);
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
 
 // ANSI Color Codes for terminal formatting
 namespace Color {
@@ -132,7 +152,9 @@ static int cmd_info(const std::string& filepath) {
         return 1;
     }
 
-    if (!std::filesystem::exists(filepath)) {
+    std::filesystem::path fs_path = cli_path_from_utf8(filepath);
+    std::error_code fs_ec;
+    if (!std::filesystem::exists(fs_path, fs_ec)) {
         std::cerr << Color::RED << "[VMP CLI Error] File not found: " << filepath << Color::RESET << "\n";
         return 1;
     }
@@ -160,7 +182,11 @@ static int cmd_info(const std::string& filepath) {
     }
 
     uintmax_t file_size = 0;
-    try { file_size = std::filesystem::file_size(filepath); } catch (...) {}
+    try {
+        std::error_code sz_ec;
+        auto sz = std::filesystem::file_size(fs_path, sz_ec);
+        if (!sz_ec) file_size = sz;
+    } catch (...) {}
 
     double duration_sec = 0.0;
     if (fmt_ctx->duration != AV_NOPTS_VALUE) {
@@ -282,10 +308,14 @@ static int cmd_hw_accel() {
     }
 
     std::cout << "\nStandard Hardware Encoders/Decoders Reference:\n"
-              << "  - " << Color::CYAN << "vaapi" << Color::RESET << "  : Intel QuickSync & AMD Radeon VA-API driver\n"
-              << "  - " << Color::CYAN << "cuda" << Color::RESET << "   : NVIDIA NVDEC Hardware Acceleration\n"
-              << "  - " << Color::CYAN << "vdpau" << Color::RESET << "  : Video Decode and Presentation API for Unix\n"
-              << "  - " << Color::CYAN << "vulkan" << Color::RESET << " : Cross-vendor Vulkan Video Extensions\n\n";
+              << "  - " << Color::CYAN << "d3d11va" << Color::RESET << "      : Windows Direct3D 11 Video Acceleration\n"
+              << "  - " << Color::CYAN << "dxva2" << Color::RESET << "        : Windows DirectX Video Acceleration 2.0\n"
+              << "  - " << Color::CYAN << "vaapi" << Color::RESET << "        : Intel QuickSync & AMD Radeon VA-API driver (Linux)\n"
+              << "  - " << Color::CYAN << "cuda" << Color::RESET << "         : NVIDIA NVDEC Hardware Acceleration\n"
+              << "  - " << Color::CYAN << "qsv" << Color::RESET << "          : Intel Quick Sync Video\n"
+              << "  - " << Color::CYAN << "videotoolbox" << Color::RESET << " : Apple VideoToolbox (macOS)\n"
+              << "  - " << Color::CYAN << "vdpau" << Color::RESET << "        : Video Decode and Presentation API for Unix\n"
+              << "  - " << Color::CYAN << "vulkan" << Color::RESET << "       : Cross-vendor Vulkan Video Extensions\n\n";
 
     return 0;
 }
@@ -446,13 +476,20 @@ static int cmd_benchmark(const std::string& filepath, int max_frames, double max
             auto frame_t0 = std::chrono::high_resolution_clock::now();
             if (avcodec_send_packet(codec_ctx, packet) >= 0) {
                 while (avcodec_receive_frame(codec_ctx, frame) >= 0) {
+                    bool transfer_ok = true;
                     if (frame->hw_frames_ctx != nullptr ||
+                        frame->format == AV_PIX_FMT_D3D11 ||
+                        frame->format == AV_PIX_FMT_DXVA2_VLD ||
+                        frame->format == AV_PIX_FMT_QSV ||
                         frame->format == AV_PIX_FMT_VAAPI ||
                         frame->format == AV_PIX_FMT_CUDA ||
-                        frame->format == AV_PIX_FMT_VDPAU) {
-                        av_hwframe_transfer_data(sw_frame, frame, 0);
+                        frame->format == AV_PIX_FMT_VDPAU ||
+                        frame->format == AV_PIX_FMT_DRM_PRIME ||
+                        frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+                        transfer_ok = (av_hwframe_transfer_data(sw_frame, frame, 0) == 0);
                         av_frame_unref(sw_frame);
                     }
+                    if (!transfer_ok) continue;
                     auto frame_t1 = std::chrono::high_resolution_clock::now();
                     double lat_ms = std::chrono::duration<double, std::milli>(frame_t1 - frame_t0).count();
                     decode_latencies_ms.push_back(lat_ms);
@@ -552,6 +589,15 @@ static std::wstring cli_utf8_to_wide(const std::string& s) {
     return out;
 }
 
+static std::string cli_wide_to_utf8(const std::wstring& s) {
+    if (s.empty()) return "";
+    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return "";
+    std::string out(len, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], len, nullptr, nullptr);
+    return out;
+}
+
 static bool cli_win_https_fetch(const std::string& url, std::string* body_out, const std::wstring* file_out, DWORD& status_out) {
     status_out = 0;
     if (!vmp_update::is_trusted_github_url(url)) return false;
@@ -570,7 +616,7 @@ static bool cli_win_https_fetch(const std::string& url, std::string* body_out, c
             : L"User-Agent: VMP-CLI-Updater/1.0\r\n";
         hUrl = InternetOpenUrlW(hInet, cur.c_str(),
                                 headers, -1,
-                                INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
+                                INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE | INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
         if (!hUrl) break;
         DWORD sc = 0, ss = sizeof(sc);
         if (HttpQueryInfoW(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &sc, &ss, NULL)) {
@@ -581,6 +627,10 @@ static bool cli_win_https_fetch(const std::string& url, std::string* body_out, c
                 if (HttpQueryInfoW(hUrl, HTTP_QUERY_LOCATION, loc, &ls, NULL)) {
                     InternetCloseHandle(hUrl);
                     hUrl = NULL;
+                    if (!vmp_update::is_trusted_github_url(cli_wide_to_utf8(loc))) {
+                        status_out = 0;
+                        break;
+                    }
                     cur = loc;
                     continue;
                 }
@@ -595,6 +645,10 @@ static bool cli_win_https_fetch(const std::string& url, std::string* body_out, c
         return false;
     }
 
+    DWORD expected_size = 0;
+    DWORD qsize = sizeof(expected_size);
+    bool has_content_len = (HttpQueryInfoW(hUrl, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &expected_size, &qsize, NULL) != FALSE);
+
     bool ok = true;
     HANDLE hFile = INVALID_HANDLE_VALUE;
     if (file_out) {
@@ -606,13 +660,19 @@ static bool cli_win_https_fetch(const std::string& url, std::string* body_out, c
 
     char buf[32768];
     DWORD nread = 0;
-    while (ok && InternetReadFile(hUrl, buf, sizeof(buf), &nread) && nread > 0) {
+    DWORD total_read = 0;
+    BOOL read_ok = FALSE;
+    while (ok && (read_ok = InternetReadFile(hUrl, buf, sizeof(buf), &nread)) != FALSE && nread > 0) {
+        total_read += nread;
         if (file_out) {
             DWORD written = 0;
             if (!WriteFile(hFile, buf, nread, &written, NULL) || written != nread) ok = false;
         } else if (body_out) {
             body_out->append(buf, nread);
         }
+    }
+    if (!read_ok || (has_content_len && expected_size > 0 && total_read != expected_size)) {
+        ok = false;
     }
 
     if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
@@ -655,7 +715,7 @@ static int cmd_update(bool check_only) {
         return 1;
     }
     if (vmp_update::run_exec({
-            "curl", "-fsSL", "--proto", "=https", "--max-time", "12",
+            "curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "12",
             "-H", "Accept: application/vnd.github+json",
             "-H", "User-Agent: VMP-CLI-Updater/1.0",
             vmp_update::GITHUB_RELEASES_API
@@ -735,7 +795,7 @@ static int cmd_update(bool check_only) {
     const char* cli_url = vmp_update::CLI_BIN_LINUX_URL;
     char buf[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    std::string exe_str = (n > 0) ? std::string(buf, static_cast<size_t>(n)) : "";
+    std::string exe_str = (n > 0 && n < static_cast<ssize_t>(sizeof(buf) - 1)) ? std::string(buf, static_cast<size_t>(n)) : "";
 #endif
     if (exe_str.empty()) {
         std::cerr << Color::RED << "[VMP CLI Error] Could not determine executable path.\n" << Color::RESET;
@@ -755,7 +815,7 @@ static int cmd_update(bool check_only) {
 
     std::cout << "Downloading latest CLI binary from cli branch...\n";
     if (vmp_update::run_exec({
-            "curl", "-fsSL", "--proto", "=https", "--max-time", "60",
+            "curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
             "-H", "User-Agent: VMP-CLI-Updater/1.0",
             "-o", dl_path,
             cli_url
@@ -806,7 +866,25 @@ static void init_terminal_console() {
 int main(int argc, char* argv[]) {
     init_terminal_console();
     cleanup_old_cli_exe();
-    if (argc < 2) {
+
+    std::vector<std::string> args_utf8;
+#ifdef _WIN32
+    int wargc = 0;
+    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 0) {
+        args_utf8.reserve(wargc);
+        for (int i = 0; i < wargc; ++i) {
+            args_utf8.push_back(cli_wide_to_utf8(wargv[i]));
+        }
+        LocalFree(wargv);
+    } else {
+        for (int i = 0; i < argc; ++i) args_utf8.emplace_back(argv[i] ? argv[i] : "");
+    }
+#else
+    for (int i = 0; i < argc; ++i) args_utf8.emplace_back(argv[i] ? argv[i] : "");
+#endif
+
+    if (args_utf8.size() < 2) {
         cmd_hw_accel();
         std::cout << Color::BOLD << "USAGE REFERENCE:\n" << Color::RESET
                   << "  " << Color::GREEN << "vmp-cli <video_file>" << Color::RESET << "           Display video technical info & streams\n"
@@ -815,7 +893,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    std::string command = argv[1];
+    std::string command = args_utf8[1];
 
     if (command == "--help" || command == "-h" || command == "help") {
         print_help("vmp-cli");
@@ -843,51 +921,51 @@ int main(int argc, char* argv[]) {
     }
 
     if (command == "info") {
-        if (argc < 3) {
+        if (args_utf8.size() < 3) {
             std::cerr << Color::RED << "Error: 'info' command requires a video file path.\n"
                       << "Usage: vmp-cli info <video_file>\n" << Color::RESET;
             return 1;
         }
-        return cmd_info(argv[2]);
+        return cmd_info(args_utf8[2]);
     }
 
     if (command == "resume") {
         std::vector<std::string> sub_args;
-        for (int i = 2; i < argc; i++) sub_args.push_back(argv[i]);
+        for (size_t i = 2; i < args_utf8.size(); i++) sub_args.push_back(args_utf8[i]);
         return cmd_resume(sub_args);
     }
 
     if (command == "update" || command == "--update" || command == "check-update") {
         bool check_only = (command == "check-update");
-        for (int i = 2; i < argc; i++) {
-            std::string a = argv[i];
+        for (size_t i = 2; i < args_utf8.size(); i++) {
+            std::string a = args_utf8[i];
             if (a == "--check" || a == "-c") check_only = true;
         }
         return cmd_update(check_only);
     }
 
     if (command == "benchmark") {
-        if (argc < 3) {
+        if (args_utf8.size() < 3) {
             std::cerr << Color::RED << "Error: 'benchmark' command requires a video file path.\n"
                       << "Usage: vmp-cli benchmark <video_file> [options]\n" << Color::RESET;
             return 1;
         }
-        std::string video_file = argv[2];
+        std::string video_file = args_utf8[2];
         int max_frames = 1000;
         double max_duration = 10.0;
         std::string export_json = "";
         std::string hw_mode = "auto";
 
-        for (int i = 3; i < argc; i++) {
-            std::string a = argv[i];
-            if (a == "--frames" && i + 1 < argc) {
-                max_frames = std::atoi(argv[++i]);
-            } else if (a == "--duration" && i + 1 < argc) {
-                max_duration = std::atof(argv[++i]);
-            } else if (a == "--export-stats" && i + 1 < argc) {
-                export_json = argv[++i];
-            } else if (a == "--hw-accel" && i + 1 < argc) {
-                hw_mode = argv[++i];
+        for (size_t i = 3; i < args_utf8.size(); i++) {
+            std::string a = args_utf8[i];
+            if (a == "--frames" && i + 1 < args_utf8.size()) {
+                max_frames = std::atoi(args_utf8[++i].c_str());
+            } else if (a == "--duration" && i + 1 < args_utf8.size()) {
+                max_duration = std::atof(args_utf8[++i].c_str());
+            } else if (a == "--export-stats" && i + 1 < args_utf8.size()) {
+                export_json = args_utf8[++i];
+            } else if (a == "--hw-accel" && i + 1 < args_utf8.size()) {
+                hw_mode = args_utf8[++i];
             } else if (a == "--cpu" || a == "--no-hw") {
                 hw_mode = "cpu";
             }
@@ -899,10 +977,10 @@ int main(int argc, char* argv[]) {
     if (!command.empty() && command[0] != '-') {
         std::string video_file = command;
         std::string export_json = "";
-        for (int i = 2; i < argc; i++) {
-            std::string a = argv[i];
-            if (a == "--export-stats" && i + 1 < argc) {
-                export_json = argv[++i];
+        for (size_t i = 2; i < args_utf8.size(); i++) {
+            std::string a = args_utf8[i];
+            if (a == "--export-stats" && i + 1 < args_utf8.size()) {
+                export_json = args_utf8[++i];
             }
         }
         if (!export_json.empty()) {

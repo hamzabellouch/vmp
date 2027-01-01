@@ -215,10 +215,20 @@ public:
     static GLuint create_rgb_texture(const uint8_t* rgb_data, int width, int height);
     float get_text_width(const std::string& text, float font_size);
 
-    static constexpr float kMenuBarHeight = 32.0f;
-    static constexpr float kMenuItemHeight = 30.0f;
-    static constexpr float kDropdownWidth = 280.0f;
-    static constexpr float kContextCardWidth = 185.0f;
+#ifdef _WIN32
+    static inline float kMenuBarHeight = 38.0f;
+    static inline float kMenuItemHeight = 34.0f;
+    static inline float kDropdownWidth = 300.0f;
+    static inline float kContextCardWidth = 200.0f;
+    static inline float kMenuUiScale = 1.0f;
+#else
+    static inline float kMenuBarHeight = 32.0f;
+    static inline float kMenuItemHeight = 30.0f;
+    static inline float kDropdownWidth = 280.0f;
+    static inline float kContextCardWidth = 185.0f;
+    static inline float kMenuUiScale = 1.0f;
+#endif
+    static void set_menu_dpi_scale(float scale);
 
     void render_vlc_menu_bar(int window_width, int window_height, double mouse_x, double mouse_y,
                             int active_menu_idx, float menu_alpha = 1.0f);
@@ -319,6 +329,9 @@ private:
     void* ft_library = nullptr;
     void* ft_face = nullptr;
     void* ft_fallback_face = nullptr;
+#ifdef _WIN32
+    std::vector<uint8_t> fallback_font_data;
+#endif
     bool font_initialized = false;
     std::unordered_map<uint64_t, GlyphTexture> glyph_cache;
 

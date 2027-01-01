@@ -89,7 +89,13 @@ DESKTOP_TARGET="$HOME/.local/share/applications/vmp.desktop"
 DESKTOP_SHORTCUT="$HOME/Desktop/VMP.desktop"
 
 if [ -f "$DESKTOP_SRC" ]; then
-    sed "s|Exec=VMP|Exec=\"$INSTALLED_ENGINE\"|g" "$DESKTOP_SRC" > "$DESKTOP_TARGET"
+    awk -v exe="$INSTALLED_ENGINE" '{
+        idx = index($0, "Exec=VMP")
+        if (idx > 0) {
+            $0 = substr($0, 1, idx - 1) "Exec=\"" exe "\"" substr($0, idx + 8)
+        }
+        print
+    }' "$DESKTOP_SRC" > "$DESKTOP_TARGET"
     chmod +x "$DESKTOP_TARGET"
 
     cp "$DESKTOP_TARGET" "$DESKTOP_SHORTCUT"
@@ -125,14 +131,45 @@ done
 
 MIMEAPPS="$HOME/.config/mimeapps.list"
 if [ -f "$MIMEAPPS" ]; then
-    if ! grep -q "\[Removed Associations\]" "$MIMEAPPS"; then
-        echo -e "\n[Removed Associations]" >> "$MIMEAPPS"
-    fi
-    for img_mime in image/png image/jpeg image/jpg image/bmp image/svg+xml image/webp image/gif image/tiff; do
-        if ! grep -q "^$img_mime=.*vmp\.desktop" "$MIMEAPPS"; then
-            echo "$img_mime=vmp.desktop;" >> "$MIMEAPPS"
-        fi
-    done
+    TMP_MIME="$(mktemp)"
+    awk '
+        BEGIN {
+            n = split("image/png image/jpeg image/jpg image/bmp image/svg+xml image/webp image/gif image/tiff", mimes, " ")
+            in_removed = 0
+            saw_removed = 0
+        }
+        /^\[.*\]$/ {
+            if (in_removed) {
+                for (i = 1; i <= n; i++) {
+                    if (!(mimes[i] in seen)) print mimes[i] "=vmp.desktop;"
+                }
+            }
+            in_removed = ($0 == "[Removed Associations]")
+            if (in_removed) saw_removed = 1
+            print
+            next
+        }
+        in_removed {
+            for (i = 1; i <= n; i++) {
+                prefix = mimes[i] "="
+                if (index($0, prefix) == 1 && index($0, "vmp.desktop") > 0) {
+                    seen[mimes[i]] = 1
+                }
+            }
+        }
+        { print }
+        END {
+            if (in_removed) {
+                for (i = 1; i <= n; i++) {
+                    if (!(mimes[i] in seen)) print mimes[i] "=vmp.desktop;"
+                }
+            } else if (!saw_removed) {
+                print ""
+                print "[Removed Associations]"
+                for (i = 1; i <= n; i++) print mimes[i] "=vmp.desktop;"
+            }
+        }
+    ' "$MIMEAPPS" > "$TMP_MIME" && mv -f "$TMP_MIME" "$MIMEAPPS" || rm -f "$TMP_MIME"
 fi
 
 echo "=========================================================="

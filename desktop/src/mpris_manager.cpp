@@ -77,9 +77,11 @@ DBusHandlerResult MprisManager::handle_message(DBusConnection* connection, DBusM
 
     if (s_iface == "org.freedesktop.DBus.Introspectable" && s_member == "Introspect") {
         DBusMessage* reply = dbus_message_new_method_return(message);
-        dbus_message_append_args(reply, DBUS_TYPE_STRING, &MPRIS_INTROSPECT_XML, DBUS_TYPE_INVALID);
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+        if (reply) {
+            dbus_message_append_args(reply, DBUS_TYPE_STRING, &MPRIS_INTROSPECT_XML, DBUS_TYPE_INVALID);
+            dbus_connection_send(connection, reply, nullptr);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -90,8 +92,10 @@ DBusHandlerResult MprisManager::handle_message(DBusConnection* connection, DBusM
             if (cbs.on_quit) cbs.on_quit();
         }
         DBusMessage* reply = dbus_message_new_method_return(message);
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+        if (reply) {
+            dbus_connection_send(connection, reply, nullptr);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -115,8 +119,10 @@ DBusHandlerResult MprisManager::handle_message(DBusConnection* connection, DBusM
             }
         }
         DBusMessage* reply = dbus_message_new_method_return(message);
-        dbus_connection_send(connection, reply, nullptr);
-        dbus_message_unref(reply);
+        if (reply) {
+            dbus_connection_send(connection, reply, nullptr);
+            dbus_message_unref(reply);
+        }
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -141,11 +147,53 @@ DBusHandlerResult MprisManager::handle_message(DBusConnection* connection, DBusM
 }
 
 void MprisManager::handle_get_property(DBusConnection* connection, DBusMessage* message, const char* iface, const char* prop) {
+    (void)iface;
     DBusMessage* reply = dbus_message_new_method_return(message);
+    if (!reply) return;
     DBusMessageIter iter, var_iter;
     dbus_message_iter_init_append(reply, &iter);
 
     std::string s_prop = prop ? prop : "";
+
+    auto append_metadata = [&](DBusMessageIter* parent) {
+        DBusMessageIter meta_var, arr_iter, dict_iter, v_iter;
+        dbus_message_iter_open_container(parent, DBUS_TYPE_VARIANT, "a{sv}", &meta_var);
+        dbus_message_iter_open_container(&meta_var, DBUS_TYPE_ARRAY, "{sv}", &arr_iter);
+
+        const char* track_key = "mpris:trackid";
+        const char* track_id = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
+        dbus_message_iter_open_container(&arr_iter, DBUS_TYPE_DICT_ENTRY, nullptr, &dict_iter);
+        dbus_message_iter_append_basic(&dict_iter, DBUS_TYPE_STRING, &track_key);
+        dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_VARIANT, "o", &v_iter);
+        dbus_message_iter_append_basic(&v_iter, DBUS_TYPE_OBJECT_PATH, &track_id);
+        dbus_message_iter_close_container(&dict_iter, &v_iter);
+        dbus_message_iter_close_container(&arr_iter, &dict_iter);
+
+        if (!current_title.empty()) {
+            const char* title_key = "xesam:title";
+            const char* title_val = current_title.c_str();
+            dbus_message_iter_open_container(&arr_iter, DBUS_TYPE_DICT_ENTRY, nullptr, &dict_iter);
+            dbus_message_iter_append_basic(&dict_iter, DBUS_TYPE_STRING, &title_key);
+            dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_VARIANT, "s", &v_iter);
+            dbus_message_iter_append_basic(&v_iter, DBUS_TYPE_STRING, &title_val);
+            dbus_message_iter_close_container(&dict_iter, &v_iter);
+            dbus_message_iter_close_container(&arr_iter, &dict_iter);
+        }
+
+        if (current_duration > 0.0) {
+            const char* len_key = "mpris:length";
+            dbus_int64_t len_usec = static_cast<dbus_int64_t>(current_duration * 1000000.0);
+            dbus_message_iter_open_container(&arr_iter, DBUS_TYPE_DICT_ENTRY, nullptr, &dict_iter);
+            dbus_message_iter_append_basic(&dict_iter, DBUS_TYPE_STRING, &len_key);
+            dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_VARIANT, "x", &v_iter);
+            dbus_message_iter_append_basic(&v_iter, DBUS_TYPE_INT64, &len_usec);
+            dbus_message_iter_close_container(&dict_iter, &v_iter);
+            dbus_message_iter_close_container(&arr_iter, &dict_iter);
+        }
+
+        dbus_message_iter_close_container(&meta_var, &arr_iter);
+        dbus_message_iter_close_container(parent, &meta_var);
+    };
 
     if (s_prop == "PlaybackStatus") {
         const char* status_str = current_status.c_str();
@@ -168,6 +216,11 @@ void MprisManager::handle_get_property(DBusConnection* connection, DBusMessage* 
         dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "b", &var_iter);
         dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_BOOLEAN, &val);
         dbus_message_iter_close_container(&iter, &var_iter);
+    } else if (s_prop == "Rate") {
+        double rate = 1.0;
+        dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "d", &var_iter);
+        dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_DOUBLE, &rate);
+        dbus_message_iter_close_container(&iter, &var_iter);
     } else if (s_prop == "Volume") {
         double vol = current_vol;
         dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "d", &var_iter);
@@ -178,11 +231,16 @@ void MprisManager::handle_get_property(DBusConnection* connection, DBusMessage* 
         dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "x", &var_iter);
         dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_INT64, &pos_usec);
         dbus_message_iter_close_container(&iter, &var_iter);
+    } else if (s_prop == "Metadata") {
+        append_metadata(&iter);
     } else {
-        dbus_bool_t val = FALSE;
-        dbus_message_iter_open_container(&iter, DBUS_TYPE_VARIANT, "b", &var_iter);
-        dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_BOOLEAN, &val);
-        dbus_message_iter_close_container(&iter, &var_iter);
+        dbus_message_unref(reply);
+        DBusMessage* err_reply = dbus_message_new_error(message, "org.freedesktop.DBus.Error.InvalidArgs", "Unknown property");
+        if (err_reply) {
+            dbus_connection_send(connection, err_reply, nullptr);
+            dbus_message_unref(err_reply);
+        }
+        return;
     }
 
     dbus_connection_send(connection, reply, nullptr);
@@ -192,6 +250,7 @@ void MprisManager::handle_get_property(DBusConnection* connection, DBusMessage* 
 void MprisManager::handle_get_all_properties(DBusConnection* connection, DBusMessage* message, const char* iface) {
     (void)iface;
     DBusMessage* reply = dbus_message_new_method_return(message);
+    if (!reply) return;
     DBusMessageIter iter, array_iter, dict_iter, var_iter;
     dbus_message_iter_init_append(reply, &iter);
     dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &array_iter);
@@ -214,9 +273,30 @@ void MprisManager::handle_get_all_properties(DBusConnection* connection, DBusMes
         dbus_message_iter_close_container(&array_iter, &dict_iter);
     };
 
+    auto add_double_prop = [&](const char* key, double val) {
+        dbus_message_iter_open_container(&array_iter, DBUS_TYPE_DICT_ENTRY, nullptr, &dict_iter);
+        dbus_message_iter_append_basic(&dict_iter, DBUS_TYPE_STRING, &key);
+        dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_VARIANT, "d", &var_iter);
+        dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_DOUBLE, &val);
+        dbus_message_iter_close_container(&dict_iter, &var_iter);
+        dbus_message_iter_close_container(&array_iter, &dict_iter);
+    };
+
+    auto add_int64_prop = [&](const char* key, dbus_int64_t val) {
+        dbus_message_iter_open_container(&array_iter, DBUS_TYPE_DICT_ENTRY, nullptr, &dict_iter);
+        dbus_message_iter_append_basic(&dict_iter, DBUS_TYPE_STRING, &key);
+        dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_VARIANT, "x", &var_iter);
+        dbus_message_iter_append_basic(&var_iter, DBUS_TYPE_INT64, &val);
+        dbus_message_iter_close_container(&dict_iter, &var_iter);
+        dbus_message_iter_close_container(&array_iter, &dict_iter);
+    };
+
     add_string_prop("PlaybackStatus", current_status.c_str());
     add_string_prop("Identity", "VMP (Video Max Player)");
     add_string_prop("DesktopEntry", "vmp");
+    add_double_prop("Rate", 1.0);
+    add_double_prop("Volume", current_vol);
+    add_int64_prop("Position", static_cast<dbus_int64_t>(current_pos * 1000000.0));
     add_bool_prop("CanPlay", TRUE);
     add_bool_prop("CanPause", TRUE);
     add_bool_prop("CanSeek", TRUE);
@@ -236,6 +316,9 @@ MprisManager::MprisManager() {}
 MprisManager::~MprisManager() {
 #if defined(VMP_HAS_DBUS)
     if (conn) {
+        if (initialized) {
+            dbus_connection_remove_filter(conn, message_filter, this);
+        }
         dbus_connection_unref(conn);
         conn = nullptr;
     }
@@ -252,6 +335,10 @@ bool MprisManager::init(const Callbacks& callbacks) {
     if (dbus_error_is_set(&err) || !conn) {
         std::cerr << "[VMP MPRIS] Could not connect to D-Bus session bus: " << (err.message ? err.message : "unknown") << std::endl;
         dbus_error_free(&err);
+        if (conn) {
+            dbus_connection_unref(conn);
+            conn = nullptr;
+        }
         return false;
     }
 
@@ -268,10 +355,16 @@ bool MprisManager::init(const Callbacks& callbacks) {
     if (dbus_error_is_set(&err)) {
         std::cerr << "[VMP MPRIS] Failed to request bus name: " << (err.message ? err.message : "") << std::endl;
         dbus_error_free(&err);
+        dbus_connection_unref(conn);
+        conn = nullptr;
         return false;
     }
 
-    dbus_connection_add_filter(conn, message_filter, this, nullptr);
+    if (!dbus_connection_add_filter(conn, message_filter, this, nullptr)) {
+        dbus_connection_unref(conn);
+        conn = nullptr;
+        return false;
+    }
     initialized = true;
     std::cout << "[VMP Engine] MPRIS2 Desktop Media Controls active on D-Bus: " << service_name << std::endl;
     return true;

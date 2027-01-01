@@ -6,11 +6,11 @@ if(WIN32)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "MSVC runtime library" FORCE)
 endif()
 
-project(VMP VERSION 0.1.1 LANGUAGES C CXX)
+project(VMP VERSION 0.1.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_compile_definitions(VMP_VERSION_STRING="v0.1.1-beta")
+add_compile_definitions(VMP_VERSION_STRING="v0.1.2-beta")
 if(MSVC)
     add_compile_definitions(_USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
